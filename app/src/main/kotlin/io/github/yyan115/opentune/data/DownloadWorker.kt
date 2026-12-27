@@ -190,6 +190,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) :
             )
             saved = true
             afterSave(turn, partial, started)
+            val _ = app.downloadedLyrics.save(track)
         } catch (error: Exception) {
             // A file in the download folder is only kept once it is whole, and it is removed only
             // while its song is not saved. What arrived from TIDAL is kept for the next try.

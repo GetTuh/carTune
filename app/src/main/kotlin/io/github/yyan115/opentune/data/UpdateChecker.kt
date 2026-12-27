@@ -1,5 +1,6 @@
 package io.github.yyan115.opentune.data
 
+import io.github.yyan115.opentune.BuildConfig
 import io.github.yyan115.opentune.core.ReleaseNotice
 import io.github.yyan115.opentune.core.UpdateCheck
 import java.util.concurrent.TimeUnit
@@ -17,7 +18,7 @@ class UpdateChecker(
     private val http: OkHttpClient,
     private val failed: (String, Throwable?) -> Unit,
     private val address: String =
-        "https://api.github.com/repos/yyan115/tidal-app/releases?per_page=10"
+        "https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases?per_page=10"
 ) {
     /** The newer release, or null when the app is up to date or the answer could not be read. */
     suspend fun newer(current: String): ReleaseNotice? = withContext(Dispatchers.IO) {

@@ -7,6 +7,7 @@ import io.github.yyan115.opentune.core.Release
 import io.github.yyan115.opentune.core.Track
 import io.github.yyan115.opentune.data.Fault
 import io.github.yyan115.opentune.problemText
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,7 +70,18 @@ internal class PageOpener(
 
     private fun load(release: Release) = work.launch {
         val loaded = try {
-            val tracks = app.songsOf(release, ui.value.settings.offline)
+            val offline = ui.value.settings.offline
+            val tracks = try {
+                app.songsOf(release, offline)
+            } catch (error: IOException) {
+                val kept = app.songsOf(release, offline = true) ?: throw error
+                app.debugLog.fault(
+                    Fault.DETAIL_LOAD_FAILED,
+                    "${release.type.name.lowercase()}, songs on the device shown",
+                    error
+                )
+                kept
+            }
             ReleasePage(
                 release,
                 tracks.orEmpty(),

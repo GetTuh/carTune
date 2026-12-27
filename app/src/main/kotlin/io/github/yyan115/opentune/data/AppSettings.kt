@@ -6,8 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class Settings(
-    val quality: AudioQuality = AudioQuality.LOSSLESS,
-    val mobileQuality: AudioQuality = AudioQuality.LOSSLESS,
+    val quality: AudioQuality = AudioQuality.HIGH,
+    val mobileQuality: AudioQuality = AudioQuality.HIGH,
     val downloadOnWifi: Boolean = true,
     val offline: Boolean = false,
     /** The id of a theme, or "system". See `appThemes`. */
@@ -52,6 +52,7 @@ data class Settings(
     val visualizer: Boolean = false,
     /** Looks for a newer release when the app opens. */
     val checkUpdates: Boolean = true,
+    val autostart: Boolean = false,
     /**
      * The permissions page has to be shown, because the listener signed in for the first time and
      * the page was not shown.
@@ -97,10 +98,10 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit 
     }.getOrDefault(fallback)
     private val mutable = MutableStateFlow(
         Settings(
-            quality = quality("quality", AudioQuality.LOSSLESS),
-            mobileQuality = quality("mobileQuality", AudioQuality.LOSSLESS),
+            quality = quality("quality", AudioQuality.HIGH),
+            mobileQuality = quality("mobileQuality", AudioQuality.HIGH),
             downloadOnWifi = preferences.getBoolean("downloadOnWifi", true),
-            offline = preferences.getBoolean("offline", false),
+            offline = false,
             theme = io.github.yyan115.opentune.ui.migrateTheme(
                 preferences.getString("theme", io.github.yyan115.opentune.ui.SYSTEM_THEME)
                     ?: io.github.yyan115.opentune.ui.SYSTEM_THEME,
@@ -139,6 +140,7 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit 
             },
             visualizer = preferences.getBoolean("visualizer", false),
             checkUpdates = preferences.getBoolean("checkUpdates", true),
+            autostart = preferences.getBoolean("autostart", false),
             setupPending = preferences.getBoolean("setupPending", false),
             setupShown = preferences.getBoolean("setupShown", false),
             downloadFolder = preferences.getString("downloadFolder", "").orEmpty()
@@ -178,7 +180,8 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit 
         "downloadPlayed" to downloadPlayed, "scrobble" to scrobble,
         "scrobbleServer" to scrobbleServer, "welcomeDone" to welcomeDone, "autoplay" to autoplay,
         "avoidRepeatMinutes" to avoidRepeatMinutes,
-        "visualizer" to visualizer, "checkUpdates" to checkUpdates, "setupPending" to setupPending,
+        "visualizer" to visualizer, "checkUpdates" to checkUpdates,
+        "autostart" to autostart, "setupPending" to setupPending,
         "setupShown" to setupShown,
         "downloadFolder" to downloadFolder
     )

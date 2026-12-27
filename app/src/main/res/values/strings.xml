@@ -2,7 +2,7 @@
 <resources>
 
     <!-- Application -->
-    <string name="app_name">OpenTune</string>
+    <string name="app_name">CarTune</string>
     <string name="widget_description">Shows the current track with play, pause and skip buttons</string>
     <string name="import_default_title">Audio file</string>
     <string name="import_unknown_artist">Unknown artist</string>
@@ -13,7 +13,7 @@
     <string name="widget_next">Next track</string>
     <string name="placeholder_untitled">Untitled</string>
     <string name="placeholder_unknown_artist">Unknown artist</string>
-    <string name="brand_name">OpenTune</string>
+    <string name="brand_name">CarTune</string>
 
     <!-- Actions -->
     <string name="action_cancel">Cancel</string>
@@ -64,7 +64,7 @@
     <string name="welcome_tagline">Unofficial open source music player for TIDAL with local playback</string>
     <string name="welcome_local">Continue without TIDAL</string>
     <string name="welcome_risk">Use at your own risk</string>
-    <string name="welcome_note">OpenTune is an independent app and is not affiliated with TIDAL</string>
+    <string name="welcome_note">CarTune is an independent app and is not affiliated with TIDAL</string>
 
     <!-- Search -->
     <string name="search_tab_top">Top</string>
@@ -318,7 +318,7 @@
     <string name="source_output_blocked">%1$d-bit not supported on this phone</string>
     <string name="source_label">SOURCE</string>
     <string name="eq_title">Equalizer</string>
-    <string name="eq_unavailable">This device has no equalizer that OpenTune can use</string>
+    <string name="eq_unavailable">This device has no equalizer that CarTune can use</string>
     <string name="eq_use">Use equalizer</string>
     <string name="eq_flat">Flat</string>
     <string name="unit_hz">%1$d Hz</string>
@@ -376,7 +376,7 @@
     <string name="setup_title">Permissions</string>
     <string name="setup_notifications">Notifications</string>
     <string name="setup_notifications_text">Shows download progress</string>
-    <string name="setup_intro">OpenTune requires the following permissions.</string>
+    <string name="setup_intro">CarTune requires the following permissions.</string>
     <string name="setup_required">Required</string>
     <string name="setup_optional">Optional</string>
     <string name="setup_folder_text">Saved to %1$s</string>
@@ -418,7 +418,7 @@
     <string name="settings_bitperfect_text">Sends audio to a USB DAC without resampling. Requires Android 14 or later.</string>
     <string name="settings_general">General</string>
     <string name="settings_theme">Theme</string>
-    <string name="settings_permissions_text">Controls what OpenTune can access</string>
+    <string name="settings_permissions_text">Controls what CarTune can access</string>
     <string name="settings_scrobble_on">On · %1$s</string>
     <string name="settings_backup">Back up data</string>
     <string name="settings_backup_text">Settings, local playlists and listening history</string>
@@ -465,9 +465,15 @@
     <string name="settings_mobile_downloads">Download over mobile data</string>
     <string name="settings_updates">Check for updates</string>
     <string name="settings_updates_text">Checks for a new version when the app opens</string>
+    <string name="settings_autostart">Autostart playback</string>
+    <string name="settings_autostart_text">Continues your music when the screen turns on or is unlocked, and after a restart</string>
+    <string name="autostart_ready">Ready to play when the screen turns on</string>
     <string name="update_title">Update available</string>
-    <string name="update_text">OpenTune %1$s is available</string>
-    <string name="update_download">Download</string>
+    <string name="update_text">CarTune %1$s is available</string>
+    <string name="update_download">Update</string>
+    <string name="update_downloading">Downloading %1$d%%</string>
+    <string name="update_installing">Waiting for Android to install the update</string>
+    <string name="update_failed">The update failed. Check your connection and try again.</string>
     <string name="update_later">Later</string>
     <string name="settings_experimental">Experimental</string>
     <string name="settings_experimental_text">Features that are still in development and may change or not work correctly</string>
@@ -601,19 +607,19 @@
     <string name="error_sign_in_declined">Sign-in was cancelled or declined on TIDAL. Start a new sign-in.</string>
     <string name="error_sign_in_no_code">TIDAL did not return an authorization code</string>
     <string name="error_sign_in_used">This sign-in expired or was already used. Start a new sign-in.</string>
-    <string name="error_sign_in_config_rejected">TIDAL no longer accepts this version of OpenTune for sign-in. Update the app and try again.</string>
+    <string name="error_sign_in_config_rejected">TIDAL no longer accepts this version of CarTune for sign-in. Update the app and try again.</string>
     <string name="error_sign_in_failed">TIDAL could not finish sign-in. Start a new sign-in and try again.</string>
     <string name="error_sign_in_required">Sign in to TIDAL to continue</string>
     <string name="error_session_expired">Your TIDAL session expired. Sign in again.</string>
     <string name="error_session_not_renewed">Your session could not be renewed</string>
     <string name="error_lossy_audio">TIDAL returned lossy audio instead of lossless. Sign in again, or choose High quality to allow AAC.</string>
     <string name="error_preview_only">TIDAL sent only a 30-second preview. Your subscription may have ended.</string>
-    <string name="error_stream_invalid">TIDAL sent a stream that OpenTune cannot read</string>
+    <string name="error_stream_invalid">TIDAL sent a stream that CarTune cannot read</string>
     <string name="error_stream_unsupported">This stream format is not supported</string>
     <string name="error_protected_stream">This stream requires content protection that this app does not support</string>
     <string name="error_refresh_playlist">Refresh this playlist before editing it</string>
     <string name="error_playlist_changed">This playlist changed elsewhere. Refresh it before editing again.</string>
-    <string name="error_unreadable_response">TIDAL sent a response that OpenTune cannot read</string>
+    <string name="error_unreadable_response">TIDAL sent a response that CarTune cannot read</string>
     <string name="error_http_forbidden">TIDAL refused the request. Your subscription may have ended.</string>
     <string name="error_http_not_found">This item is no longer available in your region</string>
     <string name="error_http_rate_limit">TIDAL is limiting requests. Wait a moment and try again.</string>
@@ -626,8 +632,8 @@
     <string name="error_scrobble_address_invalid">The server address is not valid</string>
     <string name="error_not_available_offline">This track is not available offline. Download it first.</string>
     <string name="error_track_missing">This track is no longer in the library</string>
-    <string name="error_backup_invalid">This file is not an OpenTune backup</string>
-    <string name="error_backup_too_new">This backup comes from a newer version of OpenTune</string>
+    <string name="error_backup_invalid">This file is not a CarTune backup</string>
+    <string name="error_backup_too_new">This backup comes from a newer version of CarTune</string>
     <string name="error_connection">The connection failed. Check your network and try again.</string>
     <string name="error_generic">The request could not be completed. Try again.</string>
     <string name="error_playback_stopped">Playback stopped. Check the connection or choose another track.</string>

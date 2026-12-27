@@ -63,6 +63,7 @@ import io.github.yyan115.opentune.data.LibraryStore
 import io.github.yyan115.opentune.data.MigrateDownloadsWorker
 import io.github.yyan115.opentune.data.RefreshPace
 import io.github.yyan115.opentune.data.Settings
+import io.github.yyan115.opentune.playback.AutostartService
 import io.github.yyan115.opentune.playback.PlaybackCommands
 import io.github.yyan115.opentune.playback.PlaybackFailures
 import io.github.yyan115.opentune.playback.PlaybackQuality
@@ -292,9 +293,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            viewModelScope.launch { if (collectionReady) sync() }
+            viewModelScope.launch {
+                networkLostJob?.cancel()
+                networkLost.value = false
+                if (collectionReady) sync()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            viewModelScope.launch {
+                networkLostJob?.cancel()
+                networkLostJob = viewModelScope.launch {
+                    delay(NETWORK_LOST_MS)
+                    networkLost.value = true
+                }
+            }
         }
     }
+    private val networkLost = MutableStateFlow(false)
+    private var networkLostJob: kotlinx.coroutines.Job? = null
 
     /**
      * Starts to listen to the player and to the service. It is the last step of the construction,
@@ -410,11 +427,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            app.settings.state.collect { settings ->
+            var wasChosen = app.settings.state.value.offline
+            combine(app.settings.state, networkLost) { chosen, lost ->
+                chosen.offline to chosen.copy(offline = chosen.offline || lost)
+            }.collect { (chosen, settings) ->
                 val wasOffline = ui.value.settings.offline
                 ui.update { it.copy(settings = settings) }
-                if (!wasOffline && settings.offline) app.http.dispatcher.cancelAll()
-                if (wasOffline && !settings.offline && collectionReady) sync()
+                if (!wasChosen && chosen) app.http.dispatcher.cancelAll()
+                wasChosen = chosen
+                if (wasOffline && !settings.offline && collectionReady) {
+                    sync()
+                    val opened = ui.value.opened
+                    opened.releases.forEach { open ->
+                        pages.reload(open, opened.of(open.id)?.tracks.orEmpty())
+                    }
+                }
                 // The check waits for the first screen to be answered, so a dialog never covers it.
                 if (!updateChecked && settings.checkUpdates && !settings.offline &&
                     (settings.welcomeDone || ui.value.signedIn)
@@ -458,7 +485,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             combine(
                 query.debounce(350).distinctUntilChanged(),
-                app.settings.state.map { it.offline }.distinctUntilChanged(),
+                ui.map { it.settings.offline }.distinctUntilChanged(),
                 ui.map { it.signedIn }.distinctUntilChanged(),
                 searchRetry
             ) { text, offline, signedIn, _ -> Triple(text, offline, signedIn) }
@@ -483,7 +510,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
         }
+        viewModelScope.launch {
+            app.settings.state.map { it.autostart }.distinctUntilChanged().collect {
+                AutostartService.apply(app, it)
+            }
+        }
         try {
+            networkLost.value = connectivity.activeNetwork == null
             connectivity.registerDefaultNetworkCallback(networkCallback)
             networkCallbackRegistered = true
         } catch (error: SecurityException) {
@@ -598,6 +631,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdate() {
+        app.updater.cancel()
         ui.update { it.copy(update = null) }
     }
 
@@ -723,6 +757,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sync() {
         if (!app.tidal.signedIn || ui.value.settings.offline || ui.value.syncing) return
+        app.background.launch { app.downloadedLyrics.fill() }
         work.launch {
             // Taken at the start. A change whose answer is lost during this load may be missing in
             // it, so it gets a load of its own.
@@ -1493,7 +1528,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val cached =
-                withContext(Dispatchers.IO) { app.library.cache("shared", "lyrics:${track.id}") }
+                withContext(Dispatchers.IO) {
+                    val shown = app.library.cache("shared", "lyrics:${track.id}")
+                    shown?.takeIf(String::isNotEmpty)
+                        ?: app.downloadedLyrics.read(track.id)?.takeIf(String::isNotEmpty)
+                        ?: shown
+                }
             if (cached != null && cached.isNotEmpty()) {
                 app.debugLog.readOrNull(Fault.CACHE_UNREADABLE, "lyrics") {
                     LyricsCodec.decode(cached)
@@ -2312,6 +2352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val MISSING_LYRICS_MS = 7 * 24 * 3600_000L
+        const val NETWORK_LOST_MS = 5_000L
     }
 
     override fun onCleared() {

@@ -435,9 +435,11 @@ fun NowPlayingScreen(
                             horizontalArrangement = Arrangement.spacedBy(28.dp)
                         ) {
                             if (lyrics) {
-                                LyricsPanel(
+                                SwipeableLyrics(
                                     state,
                                     vm,
+                                    track.id,
+                                    changeTrack,
                                     Modifier.width(
                                         landscapeArtworkSize * 1.3f
                                     ).height(landscapeArtworkSize)
@@ -453,11 +455,39 @@ fun NowPlayingScreen(
                                     changeTrack
                                 )
                             }
-                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                                PlayerHeading(track, true, onAlbum, onArtist)
-                                GalleryControls(state, vm, onQueue, onDownload, { source = true }, {
-                                    lyrics = !lyrics
-                                }, lyrics, { timer = true }, true)
+                            BoxWithConstraints(
+                                Modifier.weight(1f).fillMaxHeight(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val tight = maxHeight < LandscapeRoomyHeight
+                                val density = LocalDensity.current
+                                val fit = if (tight) {
+                                    (maxHeight / LandscapeTightHeight).coerceIn(.6f, 1f)
+                                } else {
+                                    1f
+                                }
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    LocalDensity provides androidx.compose.ui.unit.Density(
+                                        density.density * fit,
+                                        density.fontScale
+                                    )
+                                ) {
+                                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                                        PlayerHeading(track, true, onAlbum, onArtist, tight)
+                                        GalleryControls(
+                                            state,
+                                            vm,
+                                            onQueue,
+                                            onDownload,
+                                            { source = true },
+                                            { lyrics = !lyrics },
+                                            lyrics,
+                                            { timer = true },
+                                            true,
+                                            tight
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else if (scrolling) {
@@ -468,9 +498,11 @@ fun NowPlayingScreen(
                         ) {
                             PlayerHeading(track, true, onAlbum, onArtist)
                             if (lyrics) {
-                                LyricsPanel(
+                                SwipeableLyrics(
                                     state,
                                     vm,
+                                    track.id,
+                                    changeTrack,
                                     Modifier.fillMaxWidth().height(if (large) 220.dp else 260.dp)
                                 )
                             } else {
@@ -498,7 +530,13 @@ fun NowPlayingScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (lyrics) {
-                                    LyricsPanel(state, vm, Modifier.fillMaxSize())
+                                    SwipeableLyrics(
+                                        state,
+                                        vm,
+                                        track.id,
+                                        changeTrack,
+                                        Modifier.fillMaxSize()
+                                    )
                                 } else {
                                     PlayerArtwork(
                                         track,
@@ -533,12 +571,27 @@ fun NowPlayingScreen(
     if (timer) SleepTimerSheet(state, vm) { timer = false }
 }
 
+@UnstableApi
+@Composable
+private fun SwipeableLyrics(
+    state: AppState,
+    vm: MainViewModel,
+    trackId: String,
+    change: ChangeTrack,
+    modifier: Modifier
+) {
+    SwipeToChangeTrack(trackId, change, modifier) {
+        LyricsPanel(state, vm, Modifier.fillMaxSize())
+    }
+}
+
 @Composable
 private fun PlayerHeading(
     track: Track,
     compact: Boolean,
     onAlbum: (Track) -> Unit,
-    onArtist: (Track) -> Unit
+    onArtist: (Track) -> Unit,
+    tight: Boolean = false
 ) {
     // A TIDAL track links to its album and its artist, as in TIDAL's own apps. A file on the device
     // has neither page.
@@ -548,8 +601,18 @@ private fun PlayerHeading(
         track.title,
         track.explicit,
         track.ai,
-        if (compact) AppFonts.title(34, 40) else AppFonts.title(48, 54),
-        Modifier.fillMaxWidth().testTag("player-title").padding(top = if (compact) 8.dp else 12.dp)
+        when {
+            tight -> AppFonts.title(24, 30)
+            compact -> AppFonts.title(34, 40)
+            else -> AppFonts.title(48, 54)
+        },
+        Modifier.fillMaxWidth().testTag("player-title").padding(
+            top = when {
+                tight -> 0.dp
+                compact -> 8.dp
+                else -> 12.dp
+            }
+        )
             .then(
                 if (album) {
                     Modifier.clickable(
@@ -560,7 +623,7 @@ private fun PlayerHeading(
                     Modifier
                 }
             ),
-        maxLines = 2
+        maxLines = if (tight) 1 else 2
     )
     val openArtist = if (artist) {
         Modifier.clickable(
@@ -573,12 +636,14 @@ private fun PlayerHeading(
     Text(
         track.artist,
         Modifier.padding(
-            top = 6.dp,
-            bottom = 18.dp
-        ).fillMaxWidth().testTag("player-artist").heightIn(min = 32.dp).then(openArtist),
+            top = if (tight) 2.dp else 6.dp,
+            bottom = if (tight) 2.dp else 18.dp
+        ).fillMaxWidth().testTag("player-artist").heightIn(
+            min = if (tight) 24.dp else 32.dp
+        ).then(openArtist),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
+        maxLines = if (tight) 1 else 2,
         overflow = TextOverflow.Ellipsis
     )
 }
@@ -627,7 +692,8 @@ private fun GalleryControls(
     onLyrics: () -> Unit,
     lyricsActive: Boolean,
     onTimer: () -> Unit,
-    compact: Boolean
+    compact: Boolean,
+    tight: Boolean = false
 ) {
     val player = state.playback
     val track = state.playingTrack ?: return
@@ -661,7 +727,7 @@ private fun GalleryControls(
         }
     }
     Row(
-        Modifier.fillMaxWidth().padding(top = 12.dp),
+        Modifier.fillMaxWidth().padding(top = if (tight) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -744,7 +810,13 @@ private fun GalleryControls(
     }
     PlaybackSlider(vm::seek, track.id, player.duration)
     Row(
-        Modifier.fillMaxWidth().padding(vertical = if (compact) 12.dp else 18.dp),
+        Modifier.fillMaxWidth().padding(
+            vertical = when {
+                tight -> 4.dp
+                compact -> 12.dp
+                else -> 18.dp
+            }
+        ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -804,7 +876,10 @@ private fun GalleryControls(
     val accent = MaterialTheme.colorScheme.primary
     // Four equal columns with one-line captions, so a longer translation shortens a caption and
     // never moves a button.
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.Top) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = if (tight) 0.dp else 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
         PlayerAction(
             OpenTuneIcons.Lyrics,
             stringResource(R.string.player_lyrics),
@@ -1143,3 +1218,7 @@ private fun DownloadAction(state: AppState, modifier: Modifier, onDownload: (Tra
 
 /** How long a song needs to start before the player knows its format. */
 private const val FORMAT_EXPECTED_MS = 3_000L
+
+private val LandscapeRoomyHeight = 410.dp
+
+private val LandscapeTightHeight = 320.dp

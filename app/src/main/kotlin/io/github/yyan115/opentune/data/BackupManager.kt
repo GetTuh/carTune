@@ -99,6 +99,7 @@ class BackupManager(private val app: OpenTuneApp) {
         put("avoidRepeatMinutes", settings.avoidRepeatMinutes)
         put("visualizer", settings.visualizer)
         put("checkUpdates", settings.checkUpdates)
+        put("autostart", settings.autostart)
     }
 
     /** What a backup holds, handed on by [read] one part at a time. */
@@ -414,7 +415,8 @@ class BackupManager(private val app: OpenTuneApp) {
                 }
                 ).coerceIn(0, RepeatWindow.MAX_MINUTES),
             visualizer = values.optBoolean("visualizer", current.visualizer),
-            checkUpdates = values.optBoolean("checkUpdates", current.checkUpdates)
+            checkUpdates = values.optBoolean("checkUpdates", current.checkUpdates),
+            autostart = values.optBoolean("autostart", current.autostart)
         )
     }
 }

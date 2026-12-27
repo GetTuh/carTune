@@ -9,6 +9,7 @@ import java.io.OutputStream
 /** Clear, single-track FLAC in ISO BMFF, as specified in Xiph's isoflac mapping. */
 object FlacMp4 {
     private const val MAX_SEGMENT = 256L * 1024 * 1024
+    private const val MAX_DURATION_US = 24L * 3600 * 1_000_000
     private data class Box(val type: String, val payload: Int, val end: Int)
 
     /** A cover picture for the FLAC file. [mime] is the type of the image, such as image/jpeg. */
@@ -17,7 +18,8 @@ object FlacMp4 {
     fun flacHeader(
         initialization: ByteArray,
         tags: Map<String, String> = emptyMap(),
-        picture: Picture? = null
+        picture: Picture? = null,
+        durationUs: Long = 0
     ): ByteArray {
         if (initialization.size > 2 * 1024 * 1024) {
             throw IOException("The audio initialization is too large.")
@@ -73,6 +75,7 @@ object FlacMp4 {
             }
             position += length + 4
         }
+        fillSampleCount(blocks.first(), durationUs)
         if (tags.isNotEmpty()) blocks += comments(tags)
         if (picture != null) blocks += pictureBlock(picture)
         blocks.last()[0] = (blocks.last()[0].toInt() or 0x80).toByte()
@@ -80,6 +83,17 @@ object FlacMp4 {
             write("fLaC".toByteArray(Charsets.US_ASCII))
             blocks.forEach(::write)
         }.toByteArray()
+    }
+
+    private fun fillSampleCount(info: ByteArray, durationUs: Long) {
+        fun at(index: Int) = info[index].toLong() and 255
+        val known = ((at(17) and 15) shl 32) or (at(18) shl 24) or (at(19) shl 16) or
+            (at(20) shl 8) or at(21)
+        if (known != 0L || durationUs !in 1..MAX_DURATION_US) return
+        val rate = (at(14) shl 12) or (at(15) shl 4) or (at(16) shr 4)
+        val samples = durationUs * rate / 1_000_000
+        info[17] = ((at(17) and 0xF0) or ((samples shr 32) and 15)).toByte()
+        for (index in 0..3) info[18 + index] = (samples shr (24 - index * 8)).toByte()
     }
 
     /**

@@ -1,0 +1,1542 @@
+diff --git a/.github/workflows/car-release.yml b/.github/workflows/car-release.yml
+new file mode 100644
+index 0000000..d9081cb
+--- /dev/null
++++ b/.github/workflows/car-release.yml
+@@ -0,0 +1,66 @@
++name: CarTune release
++
++on:
++  workflow_dispatch:
++    inputs:
++      version:
++        description: Version, for example 0.9.0
++        required: true
++        type: string
++
++permissions:
++  contents: write
++
++concurrency:
++  group: car-release
++  cancel-in-progress: false
++
++jobs:
++  release:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 60
++    env:
++      VERSION: ${{ inputs.version }}
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
++        with:
++          persist-credentials: false
++      - name: Set the version
++        run: |
++          [[ "$VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
++          echo "$VERSION" > VERSION
++      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
++        with:
++          distribution: temurin
++          java-version: '21'
++      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
++        with:
++          cache-disabled: true
++      - name: Install Android SDK packages
++        run: |
++          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
++      - name: Restore signing key
++        env:
++          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
++        run: |
++          test -n "$RELEASE_KEYSTORE_BASE64"
++          umask 077
++          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
++      - name: Build
++        env:
++          OPENTUNE_APPLICATION_ID: app.cartune
++          OPENTUNE_KEYSTORE: ${{ runner.temp }}/release.p12
++          OPENTUNE_STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
++          OPENTUNE_KEY_ALIAS: opentune
++          OPENTUNE_KEY_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
++        run: scripts/gradle_with_retry.sh --no-daemon :app:assembleRelease -x :app:lintVitalRelease
++      - name: Publish
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          cp app/build/outputs/apk/release/app-release.apk "cartune-$VERSION.apk"
++          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "cartune-$VERSION.apk"
++          gh release create "v$VERSION" "cartune-$VERSION.apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --notes "Version $VERSION"
++      - name: Remove signing key
++        if: always()
++        run: rm -f "$RUNNER_TEMP/release.p12"
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 0ec2003..704a273 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -111,7 +111,14 @@ android {
+     namespace = "io.github.yyan115.opentune"
+     compileSdk = 36
+     defaultConfig {
+-        applicationId = "io.github.yyan115.opentune"
++        applicationId = providers.environmentVariable("OPENTUNE_APPLICATION_ID")
++            .getOrElse("io.github.yyan115.opentune")
++        buildConfigField(
++            "String",
++            "UPDATE_REPOSITORY",
++            "\"" + providers.environmentVariable("GITHUB_REPOSITORY")
++                .getOrElse("yyan115/tidal-app") + "\""
++        )
+         minSdk = 29
+         targetSdk = 36
+         versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index c5c708f..5163f59 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -7,6 +7,8 @@
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
++    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
++    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <!-- Lets the app ask whether TIDAL's own app holds the links of TIDAL. -->
+     <queries>
+         <package android:name="com.aspiro.tidal" />
+@@ -60,6 +62,15 @@
+             </intent-filter>
+         </receiver>
+         <receiver android:name=".data.DownloadCancelReceiver" android:exported="false" />
++        <receiver android:name=".data.UpdateReceiver" android:exported="false" />
++        <receiver android:name=".playback.AutostartReceiver" android:exported="false">
++            <intent-filter>
++                <action android:name="android.intent.action.BOOT_COMPLETED" />
++                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
++            </intent-filter>
++        </receiver>
++        <service android:name=".playback.AutostartService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+         <receiver android:name=".playback.NowPlayingWidget" android:exported="false">
+             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+             <meta-data android:name="android.appwidget.provider" android:resource="@xml/now_playing_widget_info" />
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/OpenTuneApp.kt b/app/src/main/kotlin/io/github/yyan115/opentune/OpenTuneApp.kt
+index 445a8a7..bd0f045 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/OpenTuneApp.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/OpenTuneApp.kt
+@@ -66,6 +66,7 @@ open class OpenTuneApp : Application() {
+      * of a song. Its jobs run off the main thread.
+      */
+     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    val updater by lazy { io.github.yyan115.opentune.data.AppUpdater(this) }
+     val updates by lazy {
+         io.github.yyan115.opentune.data.UpdateChecker(http, { detail, cause ->
+             debugLog.fault(io.github.yyan115.opentune.data.Fault.UPDATE_CHECK_FAILED, detail, cause)
+@@ -100,6 +101,9 @@ open class OpenTuneApp : Application() {
+     val exporter by lazy { OfflineExporter(this) }
+     val downloadFiles by lazy { io.github.yyan115.opentune.data.DownloadFiles(this) }
+     val downloads by lazy { io.github.yyan115.opentune.data.Downloads(this) }
++    val downloadedLyrics by lazy {
++        io.github.yyan115.opentune.data.DownloadedLyrics(this)
++    }
+     val folders by lazy { io.github.yyan115.opentune.data.LocalFolders(this) }
+     val sources by lazy { AudioSources(this) }
+ 
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/AppSettings.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/AppSettings.kt
+index d810d01..a1b64fb 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/data/AppSettings.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/AppSettings.kt
+@@ -6,8 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ 
+ data class Settings(
+-    val quality: AudioQuality = AudioQuality.LOSSLESS,
+-    val mobileQuality: AudioQuality = AudioQuality.LOSSLESS,
++    val quality: AudioQuality = AudioQuality.HIGH,
++    val mobileQuality: AudioQuality = AudioQuality.HIGH,
+     val downloadOnWifi: Boolean = true,
+     val offline: Boolean = false,
+     /** The id of a theme, or "system". See `appThemes`. */
+@@ -52,6 +52,7 @@ data class Settings(
+     val visualizer: Boolean = false,
+     /** Looks for a newer release when the app opens. */
+     val checkUpdates: Boolean = true,
++    val autostart: Boolean = false,
+     /**
+      * The permissions page has to be shown, because the listener signed in for the first time and
+      * the page was not shown.
+@@ -97,10 +98,10 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit
+     }.getOrDefault(fallback)
+     private val mutable = MutableStateFlow(
+         Settings(
+-            quality = quality("quality", AudioQuality.LOSSLESS),
+-            mobileQuality = quality("mobileQuality", AudioQuality.LOSSLESS),
++            quality = quality("quality", AudioQuality.HIGH),
++            mobileQuality = quality("mobileQuality", AudioQuality.HIGH),
+             downloadOnWifi = preferences.getBoolean("downloadOnWifi", true),
+-            offline = preferences.getBoolean("offline", false),
++            offline = false,
+             theme = io.github.yyan115.opentune.ui.migrateTheme(
+                 preferences.getString("theme", io.github.yyan115.opentune.ui.SYSTEM_THEME)
+                     ?: io.github.yyan115.opentune.ui.SYSTEM_THEME,
+@@ -139,6 +140,7 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit
+             },
+             visualizer = preferences.getBoolean("visualizer", false),
+             checkUpdates = preferences.getBoolean("checkUpdates", true),
++            autostart = preferences.getBoolean("autostart", false),
+             setupPending = preferences.getBoolean("setupPending", false),
+             setupShown = preferences.getBoolean("setupShown", false),
+             downloadFolder = preferences.getString("downloadFolder", "").orEmpty()
+@@ -178,7 +180,8 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit
+         "downloadPlayed" to downloadPlayed, "scrobble" to scrobble,
+         "scrobbleServer" to scrobbleServer, "welcomeDone" to welcomeDone, "autoplay" to autoplay,
+         "avoidRepeatMinutes" to avoidRepeatMinutes,
+-        "visualizer" to visualizer, "checkUpdates" to checkUpdates, "setupPending" to setupPending,
++        "visualizer" to visualizer, "checkUpdates" to checkUpdates,
++        "autostart" to autostart, "setupPending" to setupPending,
+         "setupShown" to setupShown,
+         "downloadFolder" to downloadFolder
+     )
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/AppUpdater.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/AppUpdater.kt
+new file mode 100644
+index 0000000..12dd77d
+--- /dev/null
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/AppUpdater.kt
+@@ -0,0 +1,160 @@
++package io.github.yyan115.opentune.data
++
++import android.app.PendingIntent
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageInstaller
++import android.os.Build
++import androidx.core.content.IntentCompat
++import io.github.yyan115.opentune.OpenTuneApp
++import io.github.yyan115.opentune.core.ReleaseNotice
++import java.io.IOException
++import java.security.MessageDigest
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.launch
++import okhttp3.Request
++
++class AppUpdater(private val app: OpenTuneApp) {
++    sealed interface Step {
++        data object Idle : Step
++        data class Downloading(val percent: Int) : Step
++        data object Installing : Step
++        data object Failed : Step
++    }
++
++    private val mutable = MutableStateFlow<Step>(Step.Idle)
++    val step = mutable.asStateFlow()
++    private var job: Job? = null
++
++    fun start(release: ReleaseNotice) {
++        if (job?.isActive == true) return
++        mutable.value = Step.Downloading(0)
++        job = app.background.launch {
++            try {
++                install(release)
++            } catch (error: Exception) {
++                if (error is CancellationException) throw error
++                failed("not downloaded", error)
++            }
++        }
++    }
++
++    fun cancel() {
++        job?.cancel()
++        mutable.value = Step.Idle
++    }
++
++    fun failed(detail: String, cause: Throwable? = null) {
++        app.debugLog.fault(Fault.UPDATE_FAILED, detail, cause)
++        mutable.value = Step.Failed
++    }
++
++    private suspend fun install(release: ReleaseNotice) {
++        val address = release.apk ?: throw IOException("The release has no APK")
++        val expected = release.sha256 ?: throw IOException("The release has no SHA-256")
++        val installer = app.packageManager.packageInstaller
++        installer.mySessions.forEach { installer.abandonSession(it.sessionId) }
++        val params = PackageInstaller.SessionParams(
++            PackageInstaller.SessionParams.MODE_FULL_INSTALL
++        )
++        params.setAppPackageName(app.packageName)
++        val id = installer.createSession(params)
++        try {
++            installer.openSession(id).use { session ->
++                if (download(address, session) != expected.lowercase()) {
++                    throw IOException("The APK does not match its SHA-256")
++                }
++                mutable.value = Step.Installing
++                session.commit(UpdateReceiver.intent(app).intentSender)
++            }
++        } catch (error: Exception) {
++            installer.abandonSession(id)
++            throw error
++        }
++    }
++
++    private suspend fun download(address: String, session: PackageInstaller.Session): String {
++        val context = currentCoroutineContext()
++        val digest = MessageDigest.getInstance("SHA-256")
++        val request = Request.Builder().url(address).header("User-Agent", "OpenTune").build()
++        app.http.newCall(request).execute().use { response ->
++            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
++            val length = response.body.contentLength()
++            session.openWrite("update.apk", 0, length).use { output ->
++                val input = response.body.byteStream()
++                val buffer = ByteArray(BUFFER)
++                var done = 0L
++                while (true) {
++                    context.ensureActive()
++                    val read = input.read(buffer)
++                    if (read < 0) break
++                    output.write(buffer, 0, read)
++                    digest.update(buffer, 0, read)
++                    done += read
++                    if (length > 0) {
++                        mutable.value = Step.Downloading((done * 100 / length).toInt())
++                    }
++                }
++                session.fsync(output)
++            }
++        }
++        return digest.digest().joinToString("") { "%02x".format(it) }
++    }
++
++    fun ended() {
++        mutable.value = Step.Idle
++    }
++
++    private companion object {
++        const val BUFFER = 64 * 1024
++    }
++}
++
++class UpdateReceiver : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        val app = context.applicationContext as OpenTuneApp
++        when (
++            val status = intent.getIntExtra(
++                PackageInstaller.EXTRA_STATUS,
++                PackageInstaller.STATUS_FAILURE
++            )
++        ) {
++            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
++                val confirm = IntentCompat.getParcelableExtra(
++                    intent,
++                    Intent.EXTRA_INTENT,
++                    Intent::class.java
++                )
++                if (confirm == null) {
++                    app.updater.failed("no confirmation from Android")
++                } else {
++                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
++                }
++            }
++
++            PackageInstaller.STATUS_SUCCESS,
++            PackageInstaller.STATUS_FAILURE_ABORTED -> app.updater.ended()
++
++            else -> app.updater.failed("not installed, status $status")
++        }
++    }
++
++    companion object {
++        private const val REQUEST = 3
++
++        fun intent(context: Context): PendingIntent = PendingIntent.getBroadcast(
++            context,
++            REQUEST,
++            Intent(context, UpdateReceiver::class.java)
++                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
++            PendingIntent.FLAG_UPDATE_CURRENT or
++                if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
++        )
++    }
++}
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/BackupManager.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/BackupManager.kt
+index e436cd7..c2249ea 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/data/BackupManager.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/BackupManager.kt
+@@ -99,6 +99,7 @@ class BackupManager(private val app: OpenTuneApp) {
+         put("avoidRepeatMinutes", settings.avoidRepeatMinutes)
+         put("visualizer", settings.visualizer)
+         put("checkUpdates", settings.checkUpdates)
++        put("autostart", settings.autostart)
+     }
+ 
+     /** What a backup holds, handed on by [read] one part at a time. */
+@@ -414,7 +415,8 @@ class BackupManager(private val app: OpenTuneApp) {
+                 }
+                 ).coerceIn(0, RepeatWindow.MAX_MINUTES),
+             visualizer = values.optBoolean("visualizer", current.visualizer),
+-            checkUpdates = values.optBoolean("checkUpdates", current.checkUpdates)
++            checkUpdates = values.optBoolean("checkUpdates", current.checkUpdates),
++            autostart = values.optBoolean("autostart", current.autostart)
+         )
+     }
+ }
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadWorker.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadWorker.kt
+index 70ecad7..619ed97 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadWorker.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadWorker.kt
+@@ -176,6 +176,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) :
+             )
+             saved = true
+             afterSave(turn, partial, started)
++            app.downloadedLyrics.save(track)
+         } catch (error: Exception) {
+             // A file in the download folder is only kept once it is whole, and it is removed only
+             // while its song is not saved. What arrived from TIDAL is kept for the next try.
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadedLyrics.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadedLyrics.kt
+new file mode 100644
+index 0000000..2b35266
+--- /dev/null
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/DownloadedLyrics.kt
+@@ -0,0 +1,60 @@
++package io.github.yyan115.opentune.data
++
++import io.github.yyan115.opentune.OpenTuneApp
++import io.github.yyan115.opentune.core.LyricsCodec
++import io.github.yyan115.opentune.core.ServiceException
++import io.github.yyan115.opentune.core.Track
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.withContext
++
++class DownloadedLyrics(private val app: OpenTuneApp) {
++    private val filling = Mutex()
++
++    fun read(id: String): String? = app.library.cache(ACCOUNT, KEPT + id)
++
++    suspend fun save(track: Track): Boolean = withContext(Dispatchers.IO) {
++        if (track.isFile || !track.id.all(Char::isDigit) || read(track.id) != null) {
++            return@withContext true
++        }
++        try {
++            val shown = app.library.cache(ACCOUNT, SHOWN + track.id)?.takeIf(String::isNotEmpty)
++            val text = shown ?: app.tidal.lyrics(track.id)?.let(LyricsCodec::encode).orEmpty()
++            app.library.cache(ACCOUNT, KEPT + track.id, text)
++            if (text.isEmpty()) app.library.cache(ACCOUNT, SHOWN + track.id, text)
++            true
++        } catch (error: Exception) {
++            if (error is CancellationException) throw error
++            app.debugLog.fault(
++                Fault.LYRICS_FAILED,
++                "not saved with the download",
++                error,
++                DebugLog.song(track)
++            )
++            error is ServiceException && error.refused
++        }
++    }
++
++    suspend fun fill() = withContext(Dispatchers.IO) {
++        if (!filling.tryLock()) return@withContext
++        try {
++            for (track in app.library.localTracks().filter(Track::isDownload)) {
++                if (!app.tidal.signedIn || app.settings.state.value.offline) break
++                if (read(track.id) != null) continue
++                if (!save(track)) break
++                delay(PAUSE_MS)
++            }
++        } finally {
++            filling.unlock()
++        }
++    }
++
++    private companion object {
++        const val ACCOUNT = "shared"
++        const val KEPT = "downloaded-lyrics:"
++        const val SHOWN = "lyrics:"
++        const val PAUSE_MS = 500L
++    }
++}
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/Fault.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/Fault.kt
+index 45e67dc..10e972c 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/data/Fault.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/Fault.kt
+@@ -50,6 +50,7 @@ enum class Fault(val text: String, val storedData: Boolean = false) {
+     CAR_BROWSE_FAILED("car list load failed"),
+     SCROBBLE_FAILED("listen upload failed"),
+     UPDATE_CHECK_FAILED("update check failed"),
++    UPDATE_FAILED("update failed"),
+ 
+     // Downloads and files
+     DOWNLOAD_FAILED("download failed"),
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/OfflineExporter.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/OfflineExporter.kt
+index 226868b..e4b266f 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/data/OfflineExporter.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/OfflineExporter.kt
+@@ -6,10 +6,13 @@ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.datasource.DataSourceInputStream
+ import androidx.media3.exoplayer.dash.DashUtil
+ import androidx.media3.exoplayer.dash.manifest.DashManifestParser
++import androidx.media3.exoplayer.dash.manifest.RangedUri
++import androidx.media3.exoplayer.dash.manifest.Representation
+ import io.github.yyan115.opentune.OpenTuneApp
+ import io.github.yyan115.opentune.R
+ import io.github.yyan115.opentune.core.FlacMp4
+ import io.github.yyan115.opentune.core.ProtectedStreamException
++import io.github.yyan115.opentune.core.SegmentIndex
+ import io.github.yyan115.opentune.core.Track
+ import io.github.yyan115.opentune.core.takeWholeSigns
+ import io.github.yyan115.opentune.core.wellFormed
+@@ -137,17 +140,50 @@ class OfflineExporter(private val app: OpenTuneApp) {
+             ).use { input ->
+                 if (flac && position == 0) {
+                     val initialization = initializationBytes(input)
+-                    output.write(FlacMp4.flacHeader(initialization, tags(track), cover))
++                    val header = FlacMp4.flacHeader(
++                        initialization,
++                        tags(track),
++                        cover,
++                        manifest.getPeriodDurationUs(0)
++                    )
++                    output.write(header)
+                 } else if (flac) {
+                     FlacMp4.copyFrames(input, output)
+                 } else {
+                     input.copyTo(output, 64 * 1024)
+                 }
+             }
++            if (!flac && position == 0 && count <= SegmentIndex.MAX_SEGMENTS) {
++                val periodUs = manifest.getPeriodDurationUs(0)
++                val last = index.firstSegmentNum + count
++                val segments = (index.firstSegmentNum until last).map { number ->
++                    currentCoroutineContext().ensureActive()
++                    SegmentIndex.Segment(
++                        sizeOf(representation, base, index.getSegmentUrl(number)),
++                        index.getDurationUs(number, periodUs)
++                    )
++                }
++                output.write(SegmentIndex.box(segments))
++            }
+             onProgress(((position + 1) * 100L / (count + 1)).toInt())
+         }
+     }
+ 
++    private fun sizeOf(representation: Representation, base: String, range: RangedUri): Long {
++        val spec = DashUtil.buildDataSpec(representation, base, range, 0, emptyMap())
++        val source = app.sources.dataSource(offlineOnly = true).createDataSource()
++        return DataSourceInputStream(source, spec).use { input ->
++            val buffer = ByteArray(64 * 1024)
++            var size = 0L
++            while (true) {
++                val read = input.read(buffer)
++                if (read < 0) break
++                size += read
++            }
++            size
++        }
++    }
++
+     private fun initializationBytes(input: InputStream): ByteArray {
+         val output = ByteArrayOutputStream()
+         val buffer = ByteArray(8192)
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/data/UpdateChecker.kt b/app/src/main/kotlin/io/github/yyan115/opentune/data/UpdateChecker.kt
+index a3d98ea..92933e0 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/data/UpdateChecker.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/data/UpdateChecker.kt
+@@ -1,5 +1,6 @@
+ package io.github.yyan115.opentune.data
+ 
++import io.github.yyan115.opentune.BuildConfig
+ import io.github.yyan115.opentune.core.ReleaseNotice
+ import io.github.yyan115.opentune.core.UpdateCheck
+ import java.util.concurrent.TimeUnit
+@@ -17,7 +18,7 @@ class UpdateChecker(
+     private val http: OkHttpClient,
+     private val failed: (String, Throwable?) -> Unit,
+     private val address: String =
+-        "https://api.github.com/repos/yyan115/tidal-app/releases?per_page=10"
++        "https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases?per_page=10"
+ ) {
+     /** The newer release, or null when the app is up to date or the answer could not be read. */
+     suspend fun newer(current: String): ReleaseNotice? = withContext(Dispatchers.IO) {
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/playback/Autostart.kt b/app/src/main/kotlin/io/github/yyan115/opentune/playback/Autostart.kt
+new file mode 100644
+index 0000000..43185ad
+--- /dev/null
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/playback/Autostart.kt
+@@ -0,0 +1,173 @@
++package io.github.yyan115.opentune.playback
++
++import android.app.KeyguardManager
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.app.Service
++import android.content.BroadcastReceiver
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.os.IBinder
++import android.os.PowerManager
++import androidx.core.content.ContextCompat
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.session.MediaController
++import androidx.media3.session.SessionToken
++import io.github.yyan115.opentune.MainActivity
++import io.github.yyan115.opentune.OpenTuneApp
++import io.github.yyan115.opentune.R
++import io.github.yyan115.opentune.data.DebugLog
++import java.util.concurrent.ExecutionException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++
++@UnstableApi
++class AutostartService : Service() {
++    private val app get() = application as OpenTuneApp
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
++    private var starting: Job? = null
++    private val screen = object : BroadcastReceiver() {
++        override fun onReceive(context: Context, intent: Intent) = play()
++    }
++
++    override fun onBind(intent: Intent?): IBinder? = null
++
++    override fun onCreate() {
++        super.onCreate()
++        startForeground(NOTIFICATION, notification())
++        ContextCompat.registerReceiver(
++            this,
++            screen,
++            IntentFilter().apply {
++                addAction(Intent.ACTION_SCREEN_ON)
++                addAction(Intent.ACTION_USER_PRESENT)
++            },
++            ContextCompat.RECEIVER_NOT_EXPORTED
++        )
++    }
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        if (!app.settings.state.value.autostart) {
++            stopSelf()
++            return START_NOT_STICKY
++        }
++        if (intent?.getBooleanExtra(PLAY, false) == true) play()
++        return START_STICKY
++    }
++
++    override fun onDestroy() {
++        unregisterReceiver(screen)
++        scope.cancel()
++        super.onDestroy()
++    }
++
++    private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
++        !getSystemService(KeyguardManager::class.java).isKeyguardLocked
++
++    private fun play() {
++        if (starting?.isActive == true || !unlocked()) return
++        starting = scope.launch {
++            delay(WAKE_MS)
++            if (!unlocked()) return@launch
++            val token = SessionToken(
++                this@AutostartService,
++                ComponentName(this@AutostartService, PlaybackService::class.java)
++            )
++            val connection = MediaController.Builder(this@AutostartService, token).buildAsync()
++            connection.addListener({
++                try {
++                    val player = connection.get()
++                    if (!player.isPlaying) {
++                        app.debugLog.add(DebugLog.Category.PLAYER, "autostart: playing")
++                        if (player.playbackState == Player.STATE_IDLE &&
++                            player.mediaItemCount > 0
++                        ) {
++                            player.prepare()
++                        }
++                        player.play()
++                    }
++                } catch (error: ExecutionException) {
++                    app.debugLog.add(
++                        DebugLog.Category.PLAYER,
++                        "autostart failed: ${DebugLog.describe(error)}"
++                    )
++                }
++            }, ContextCompat.getMainExecutor(this@AutostartService))
++            try {
++                delay(CONNECTED_MS)
++            } finally {
++                MediaController.releaseFuture(connection)
++            }
++        }
++    }
++
++    private fun notification(): Notification {
++        getSystemService(NotificationManager::class.java).createNotificationChannel(
++            NotificationChannel(
++                CHANNEL,
++                getString(R.string.settings_autostart),
++                NotificationManager.IMPORTANCE_MIN
++            )
++        )
++        return Notification.Builder(this, CHANNEL)
++            .setSmallIcon(R.drawable.ic_notification)
++            .setContentTitle(getString(R.string.autostart_ready))
++            .setContentIntent(
++                PendingIntent.getActivity(
++                    this,
++                    NOTIFICATION,
++                    Intent(this, MainActivity::class.java),
++                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
++                )
++            )
++            .setOngoing(true)
++            .build()
++    }
++
++    companion object {
++        private const val CHANNEL = "autostart"
++        private const val NOTIFICATION = 4711
++        private const val PLAY = "play"
++        private const val WAKE_MS = 1_500L
++        private const val CONNECTED_MS = 20_000L
++
++        fun apply(app: OpenTuneApp, enabled: Boolean, play: Boolean = false) {
++            val intent = Intent(app, AutostartService::class.java).putExtra(PLAY, play)
++            if (!enabled) {
++                app.stopService(intent)
++                return
++            }
++            try {
++                ContextCompat.startForegroundService(app, intent)
++            } catch (error: IllegalStateException) {
++                app.debugLog.add(
++                    DebugLog.Category.PLAYER,
++                    "autostart not started: ${DebugLog.describe(error)}"
++                )
++            }
++        }
++    }
++}
++
++@UnstableApi
++class AutostartReceiver : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        val app = context.applicationContext as OpenTuneApp
++        if (!app.settings.state.value.autostart) return
++        AutostartService.apply(
++            app,
++            enabled = true,
++            play = intent.action != Intent.ACTION_MY_PACKAGE_REPLACED
++        )
++    }
++}
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/ui/GalleryPlayer.kt b/app/src/main/kotlin/io/github/yyan115/opentune/ui/GalleryPlayer.kt
+index ff6fd48..aee23d6 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/ui/GalleryPlayer.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/ui/GalleryPlayer.kt
+@@ -435,9 +435,11 @@ fun NowPlayingScreen(
+                             horizontalArrangement = Arrangement.spacedBy(28.dp)
+                         ) {
+                             if (lyrics) {
+-                                LyricsPanel(
++                                SwipeableLyrics(
+                                     state,
+                                     vm,
++                                    track.id,
++                                    changeTrack,
+                                     Modifier.width(
+                                         landscapeArtworkSize * 1.3f
+                                     ).height(landscapeArtworkSize)
+@@ -453,11 +455,39 @@ fun NowPlayingScreen(
+                                     changeTrack
+                                 )
+                             }
+-                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+-                                PlayerHeading(track, true, onAlbum, onArtist)
+-                                GalleryControls(state, vm, onQueue, onDownload, { source = true }, {
+-                                    lyrics = !lyrics
+-                                }, lyrics, { timer = true }, true)
++                            BoxWithConstraints(
++                                Modifier.weight(1f).fillMaxHeight(),
++                                contentAlignment = Alignment.Center
++                            ) {
++                                val tight = maxHeight < LandscapeRoomyHeight
++                                val density = LocalDensity.current
++                                val fit = if (tight) {
++                                    (maxHeight / LandscapeTightHeight).coerceIn(.6f, 1f)
++                                } else {
++                                    1f
++                                }
++                                androidx.compose.runtime.CompositionLocalProvider(
++                                    LocalDensity provides androidx.compose.ui.unit.Density(
++                                        density.density * fit,
++                                        density.fontScale
++                                    )
++                                ) {
++                                    Column(Modifier.verticalScroll(rememberScrollState())) {
++                                        PlayerHeading(track, true, onAlbum, onArtist, tight)
++                                        GalleryControls(
++                                            state,
++                                            vm,
++                                            onQueue,
++                                            onDownload,
++                                            { source = true },
++                                            { lyrics = !lyrics },
++                                            lyrics,
++                                            { timer = true },
++                                            true,
++                                            tight
++                                        )
++                                    }
++                                }
+                             }
+                         }
+                     } else if (scrolling) {
+@@ -468,9 +498,11 @@ fun NowPlayingScreen(
+                         ) {
+                             PlayerHeading(track, true, onAlbum, onArtist)
+                             if (lyrics) {
+-                                LyricsPanel(
++                                SwipeableLyrics(
+                                     state,
+                                     vm,
++                                    track.id,
++                                    changeTrack,
+                                     Modifier.fillMaxWidth().height(if (large) 220.dp else 260.dp)
+                                 )
+                             } else {
+@@ -498,7 +530,13 @@ fun NowPlayingScreen(
+                                 contentAlignment = Alignment.Center
+                             ) {
+                                 if (lyrics) {
+-                                    LyricsPanel(state, vm, Modifier.fillMaxSize())
++                                    SwipeableLyrics(
++                                        state,
++                                        vm,
++                                        track.id,
++                                        changeTrack,
++                                        Modifier.fillMaxSize()
++                                    )
+                                 } else {
+                                     PlayerArtwork(
+                                         track,
+@@ -533,12 +571,27 @@ fun NowPlayingScreen(
+     if (timer) SleepTimerSheet(state, vm) { timer = false }
+ }
+ 
++@UnstableApi
++@Composable
++private fun SwipeableLyrics(
++    state: AppState,
++    vm: MainViewModel,
++    trackId: String,
++    change: ChangeTrack,
++    modifier: Modifier
++) {
++    SwipeToChangeTrack(trackId, change, modifier) {
++        LyricsPanel(state, vm, Modifier.fillMaxSize())
++    }
++}
++
+ @Composable
+ private fun PlayerHeading(
+     track: Track,
+     compact: Boolean,
+     onAlbum: (Track) -> Unit,
+-    onArtist: (Track) -> Unit
++    onArtist: (Track) -> Unit,
++    tight: Boolean = false
+ ) {
+     // A TIDAL track links to its album and its artist, as in TIDAL's own apps. A file on the device
+     // has neither page.
+@@ -548,8 +601,18 @@ private fun PlayerHeading(
+         track.title,
+         track.explicit,
+         track.ai,
+-        if (compact) AppFonts.title(34, 40) else AppFonts.title(48, 54),
+-        Modifier.fillMaxWidth().testTag("player-title").padding(top = if (compact) 8.dp else 12.dp)
++        when {
++            tight -> AppFonts.title(24, 30)
++            compact -> AppFonts.title(34, 40)
++            else -> AppFonts.title(48, 54)
++        },
++        Modifier.fillMaxWidth().testTag("player-title").padding(
++            top = when {
++                tight -> 0.dp
++                compact -> 8.dp
++                else -> 12.dp
++            }
++        )
+             .then(
+                 if (album) {
+                     Modifier.clickable(
+@@ -560,7 +623,7 @@ private fun PlayerHeading(
+                     Modifier
+                 }
+             ),
+-        maxLines = 2
++        maxLines = if (tight) 1 else 2
+     )
+     val openArtist = if (artist) {
+         Modifier.clickable(
+@@ -573,12 +636,14 @@ private fun PlayerHeading(
+     Text(
+         track.artist,
+         Modifier.padding(
+-            top = 6.dp,
+-            bottom = 18.dp
+-        ).fillMaxWidth().testTag("player-artist").heightIn(min = 32.dp).then(openArtist),
++            top = if (tight) 2.dp else 6.dp,
++            bottom = if (tight) 2.dp else 18.dp
++        ).fillMaxWidth().testTag("player-artist").heightIn(
++            min = if (tight) 24.dp else 32.dp
++        ).then(openArtist),
+         style = MaterialTheme.typography.bodyMedium,
+         color = MaterialTheme.colorScheme.onSurfaceVariant,
+-        maxLines = 2,
++        maxLines = if (tight) 1 else 2,
+         overflow = TextOverflow.Ellipsis
+     )
+ }
+@@ -627,7 +692,8 @@ private fun GalleryControls(
+     onLyrics: () -> Unit,
+     lyricsActive: Boolean,
+     onTimer: () -> Unit,
+-    compact: Boolean
++    compact: Boolean,
++    tight: Boolean = false
+ ) {
+     val player = state.playback
+     val track = state.playingTrack ?: return
+@@ -661,7 +727,7 @@ private fun GalleryControls(
+         }
+     }
+     Row(
+-        Modifier.fillMaxWidth().padding(top = 12.dp),
++        Modifier.fillMaxWidth().padding(top = if (tight) 0.dp else 12.dp),
+         verticalAlignment = Alignment.CenterVertically
+     ) {
+         Row(
+@@ -744,7 +810,13 @@ private fun GalleryControls(
+     }
+     PlaybackSlider(vm::seek, track.id, player.duration)
+     Row(
+-        Modifier.fillMaxWidth().padding(vertical = if (compact) 12.dp else 18.dp),
++        Modifier.fillMaxWidth().padding(
++            vertical = when {
++                tight -> 4.dp
++                compact -> 12.dp
++                else -> 18.dp
++            }
++        ),
+         horizontalArrangement = Arrangement.SpaceBetween,
+         verticalAlignment = Alignment.CenterVertically
+     ) {
+@@ -804,7 +876,10 @@ private fun GalleryControls(
+     val accent = MaterialTheme.colorScheme.primary
+     // Four equal columns with one-line captions, so a longer translation shortens a caption and
+     // never moves a button.
+-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.Top) {
++    Row(
++        Modifier.fillMaxWidth().padding(bottom = if (tight) 0.dp else 6.dp),
++        verticalAlignment = Alignment.Top
++    ) {
+         PlayerAction(
+             OpenTuneIcons.Lyrics,
+             stringResource(R.string.player_lyrics),
+@@ -1137,3 +1212,7 @@ private fun DownloadAction(state: AppState, modifier: Modifier, onDownload: (Tra
+ 
+ /** How long a song needs to start before the player knows its format. */
+ private const val FORMAT_EXPECTED_MS = 3_000L
++
++private val LandscapeRoomyHeight = 410.dp
++
++private val LandscapeTightHeight = 320.dp
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/ui/MainViewModel.kt b/app/src/main/kotlin/io/github/yyan115/opentune/ui/MainViewModel.kt
+index 59b14ab..c9eb881 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/ui/MainViewModel.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/ui/MainViewModel.kt
+@@ -62,6 +62,7 @@ import io.github.yyan115.opentune.data.LibraryStore
+ import io.github.yyan115.opentune.data.MigrateDownloadsWorker
+ import io.github.yyan115.opentune.data.RefreshPace
+ import io.github.yyan115.opentune.data.Settings
++import io.github.yyan115.opentune.playback.AutostartService
+ import io.github.yyan115.opentune.playback.PlaybackCommands
+ import io.github.yyan115.opentune.playback.PlaybackFailures
+ import io.github.yyan115.opentune.playback.PlaybackQuality
+@@ -74,6 +75,7 @@ import io.github.yyan115.opentune.playback.newQueue
+ import io.github.yyan115.opentune.playback.skipBack
+ import io.github.yyan115.opentune.problemText
+ import io.github.yyan115.opentune.textRes
++import java.io.IOException
+ import kotlin.coroutines.CoroutineContext
+ import kotlin.coroutines.resume
+ import kotlinx.coroutines.CancellationException
+@@ -291,9 +293,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
+     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+         override fun onAvailable(network: Network) {
+-            viewModelScope.launch { if (collectionReady) sync() }
++            viewModelScope.launch {
++                networkLostJob?.cancel()
++                networkLost.value = false
++                if (collectionReady) sync()
++            }
++        }
++
++        override fun onLost(network: Network) {
++            viewModelScope.launch {
++                networkLostJob?.cancel()
++                networkLostJob = viewModelScope.launch {
++                    delay(NETWORK_LOST_MS)
++                    networkLost.value = true
++                }
++            }
+         }
+     }
++    private val networkLost = MutableStateFlow(false)
++    private var networkLostJob: kotlinx.coroutines.Job? = null
+ 
+     /**
+      * Starts to listen to the player and to the service. It is the last step of the construction,
+@@ -411,11 +429,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+             }
+         }
+         viewModelScope.launch {
+-            app.settings.state.collect { settings ->
++            var wasChosen = app.settings.state.value.offline
++            combine(app.settings.state, networkLost) { chosen, lost ->
++                chosen.offline to chosen.copy(offline = chosen.offline || lost)
++            }.collect { (chosen, settings) ->
+                 val wasOffline = ui.value.settings.offline
+                 ui.update { it.copy(settings = settings) }
+-                if (!wasOffline && settings.offline) app.http.dispatcher.cancelAll()
+-                if (wasOffline && !settings.offline && collectionReady) sync()
++                if (!wasChosen && chosen) app.http.dispatcher.cancelAll()
++                wasChosen = chosen
++                if (wasOffline && !settings.offline && collectionReady) {
++                    sync()
++                    ui.value.detail?.let(::openDetail)
++                }
+                 // The check waits for the first screen to be answered, so a dialog never covers it.
+                 if (!updateChecked && settings.checkUpdates && !settings.offline &&
+                     (settings.welcomeDone || ui.value.signedIn)
+@@ -459,7 +484,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+         viewModelScope.launch {
+             combine(
+                 query.debounce(350).distinctUntilChanged(),
+-                app.settings.state.map { it.offline }.distinctUntilChanged(),
++                ui.map { it.settings.offline }.distinctUntilChanged(),
+                 ui.map { it.signedIn }.distinctUntilChanged(),
+                 searchRetry
+             ) { text, offline, signedIn, _ -> Triple(text, offline, signedIn) }
+@@ -484,7 +509,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+                     }
+                 }
+         }
++        viewModelScope.launch {
++            app.settings.state.map { it.autostart }.distinctUntilChanged().collect {
++                AutostartService.apply(app, it)
++            }
++        }
+         try {
++            networkLost.value = connectivity.activeNetwork == null
+             connectivity.registerDefaultNetworkCallback(networkCallback)
+             networkCallbackRegistered = true
+         } catch (error: SecurityException) {
+@@ -599,6 +630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+     }
+ 
+     fun dismissUpdate() {
++        app.updater.cancel()
+         ui.update { it.copy(update = null) }
+     }
+ 
+@@ -724,6 +756,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+ 
+     fun sync() {
+         if (!app.tidal.signedIn || ui.value.settings.offline || ui.value.syncing) return
++        app.background.launch { app.downloadedLyrics.fill() }
+         work.launch {
+             // Taken at the start. A change whose answer is lost during this load may be missing in
+             // it, so it gets a load of its own.
+@@ -918,34 +951,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+                         app.library.playlistTracks(release.id)
+                     }
+ 
+-                    ui.value.settings.offline -> withContext(Dispatchers.IO) {
+-                        val cached = app.library.cache(
+-                            account,
+-                            "release:${release.type}:${release.id}"
+-                        )?.let {
+-                            app.debugLog.readOrNull(
+-                                Fault.CACHE_UNREADABLE,
+-                                "${release.type.name.lowercase()} songs"
+-                            ) { JsonCodec.decodeTracks(it) }
+-                        }
+-                        val saved = app.library.localTracks()
+-                        val byId = saved.associateBy(Track::id)
+-                        val songs = cached?.mapNotNull { byId[it.id] }
+-                            ?: saved.filter {
+-                                release.type == ReleaseType.ALBUM && it.albumId == release.id
+-                            }
+-                        // Songs that are not on the device are no reason to call the list empty.
+-                        songs.takeIf { it.isNotEmpty() || cached?.isEmpty() == true }
+-                    }
++                    ui.value.settings.offline -> tracksOnDevice(account, release)
+ 
+-                    else -> app.tidal.allTracks(release).also { tracks ->
+-                        withContext(Dispatchers.IO) {
+-                            app.library.cache(
+-                                account,
+-                                "release:${release.type}:${release.id}",
+-                                JsonCodec.encodeTracks(tracks)
+-                            )
++                    else -> try {
++                        app.tidal.allTracks(release).also { tracks ->
++                            withContext(Dispatchers.IO) {
++                                app.library.cache(
++                                    account,
++                                    "release:${release.type}:${release.id}",
++                                    JsonCodec.encodeTracks(tracks)
++                                )
++                            }
+                         }
++                    } catch (error: IOException) {
++                        val kept = tracksOnDevice(account, release) ?: throw error
++                        logged(
++                            error,
++                            Fault.DETAIL_LOAD_FAILED,
++                            "${release.type.name.lowercase()}, songs on the device shown"
++                        )
++                        kept
+                     }
+                 }
+                 val missing = app.getString(R.string.page_error_offline).takeIf { tracks == null }
+@@ -962,6 +987,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+             }
+         }
+     }
++
++    private suspend fun tracksOnDevice(account: String, release: Release): List<Track>? =
++        withContext(Dispatchers.IO) {
++            val cached = app.library.cache(
++                account,
++                "release:${release.type}:${release.id}"
++            )?.let {
++                app.debugLog.readOrNull(
++                    Fault.CACHE_UNREADABLE,
++                    "${release.type.name.lowercase()} songs"
++                ) { JsonCodec.decodeTracks(it) }
++            }
++            val saved = app.library.localTracks()
++            val byId = saved.associateBy(Track::id)
++            val songs = cached?.mapNotNull { byId[it.id] }
++                ?: saved.filter {
++                    release.type == ReleaseType.ALBUM && it.albumId == release.id
++                }
++            songs.takeIf { it.isNotEmpty() || cached?.isEmpty() == true }
++        }
++
+     fun closeDetail() {
+         if (ui.value.routes.isNotEmpty()) {
+             ui.update { it.copy(routes = it.routes.dropLast(1)) }
+@@ -1565,7 +1611,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+                 return@launch
+             }
+             val cached =
+-                withContext(Dispatchers.IO) { app.library.cache("shared", "lyrics:${track.id}") }
++                withContext(Dispatchers.IO) {
++                    val shown = app.library.cache("shared", "lyrics:${track.id}")
++                    shown?.takeIf(String::isNotEmpty)
++                        ?: app.downloadedLyrics.read(track.id)?.takeIf(String::isNotEmpty)
++                        ?: shown
++                }
+             if (cached != null && cached.isNotEmpty()) {
+                 app.debugLog.readOrNull(Fault.CACHE_UNREADABLE, "lyrics") {
+                     LyricsCodec.decode(cached)
+@@ -2374,6 +2425,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
+ 
+     private companion object {
+         const val MISSING_LYRICS_MS = 7 * 24 * 3600_000L
++        const val NETWORK_LOST_MS = 5_000L
+     }
+ 
+     override fun onCleared() {
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/ui/Root.kt b/app/src/main/kotlin/io/github/yyan115/opentune/ui/Root.kt
+index 580a1bb..c12dc25 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/ui/Root.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/ui/Root.kt
+@@ -76,6 +76,7 @@ import io.github.yyan115.opentune.core.Release
+ import io.github.yyan115.opentune.core.ReleaseType
+ import io.github.yyan115.opentune.core.Track
+ import io.github.yyan115.opentune.core.isDevicePlaylist
++import io.github.yyan115.opentune.data.AppUpdater
+ import io.github.yyan115.opentune.data.openOrLog
+ import kotlinx.coroutines.launch
+ 
+@@ -1058,18 +1059,40 @@ fun OpenTuneRoot(
+         )
+     }
+     state.update?.let { found ->
++        val updateStep by vm.app.updater.step.collectAsStateWithLifecycle()
+         AppDialog(
+             onDismissRequest = vm::dismissUpdate,
+             title = { Text(stringResource(R.string.update_title)) },
+-            text = { Text(stringResource(R.string.update_text, found.version)) },
++            text = {
++                Text(
++                    when (val step = updateStep) {
++                        AppUpdater.Step.Idle -> stringResource(R.string.update_text, found.version)
++
++                        is AppUpdater.Step.Downloading ->
++                            stringResource(R.string.update_downloading, step.percent)
++
++                        AppUpdater.Step.Installing -> stringResource(R.string.update_installing)
++
++                        AppUpdater.Step.Failed -> stringResource(R.string.update_failed)
++                    }
++                )
++            },
+             confirmButton = {
+-                DialogConfirm(onClick = {
+-                    context.openOrLog(
+-                        Intent(Intent.ACTION_VIEW, Uri.parse(found.url)),
+-                        "release page"
+-                    )
+-                    vm.dismissUpdate()
+-                }) { Text(stringResource(R.string.update_download)) }
++                DialogConfirm(
++                    onClick = {
++                        if (found.apk != null && found.sha256 != null) {
++                            vm.app.updater.start(found)
++                        } else {
++                            context.openOrLog(
++                                Intent(Intent.ACTION_VIEW, Uri.parse(found.url)),
++                                "release page"
++                            )
++                            vm.dismissUpdate()
++                        }
++                    },
++                    enabled = updateStep == AppUpdater.Step.Idle ||
++                        updateStep == AppUpdater.Step.Failed
++                ) { Text(stringResource(R.string.update_download)) }
+             },
+             dismissButton = {
+                 DialogDismiss(onClick = vm::dismissUpdate) {
+diff --git a/app/src/main/kotlin/io/github/yyan115/opentune/ui/Screens.kt b/app/src/main/kotlin/io/github/yyan115/opentune/ui/Screens.kt
+index 640be8d..6dfa077 100644
+--- a/app/src/main/kotlin/io/github/yyan115/opentune/ui/Screens.kt
++++ b/app/src/main/kotlin/io/github/yyan115/opentune/ui/Screens.kt
+@@ -1348,14 +1348,6 @@ fun SettingsScreen(
+                     }
+                 )
+             }
+-            item {
+-                SwitchRow(
+-                    OpenTuneIcons.CloudOff,
+-                    stringResource(R.string.status_offline),
+-                    settings.offline,
+-                    { value -> vm.settings { it.copy(offline = value) } }
+-                )
+-            }
+             item {
+                 SwitchRow(
+                     OpenTuneIcons.SignalCellularAlt,
+@@ -1413,6 +1405,15 @@ fun SettingsScreen(
+                 )
+             }
+         }
++        item {
++            SwitchRow(
++                OpenTuneIcons.PlayArrow,
++                stringResource(R.string.settings_autostart),
++                settings.autostart,
++                { value -> vm.settings { it.copy(autostart = value) } },
++                stringResource(R.string.settings_autostart_text)
++            )
++        }
+         item {
+             SwitchRow(
+                 OpenTuneIcons.Refresh,
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 4e0f24e..6437432 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2,7 +2,7 @@
+ <resources>
+ 
+     <!-- Application -->
+-    <string name="app_name">OpenTune</string>
++    <string name="app_name">CarTune</string>
+     <string name="widget_description">Shows the current track with play, pause and skip buttons</string>
+     <string name="import_default_title">Audio file</string>
+     <string name="import_unknown_artist">Unknown artist</string>
+@@ -13,7 +13,7 @@
+     <string name="widget_next">Next track</string>
+     <string name="placeholder_untitled">Untitled</string>
+     <string name="placeholder_unknown_artist">Unknown artist</string>
+-    <string name="brand_name">OpenTune</string>
++    <string name="brand_name">CarTune</string>
+ 
+     <!-- Actions -->
+     <string name="action_cancel">Cancel</string>
+@@ -64,7 +64,7 @@
+     <string name="welcome_tagline">Unofficial open source music player for TIDAL with local playback</string>
+     <string name="welcome_local">Continue without TIDAL</string>
+     <string name="welcome_risk">Use at your own risk</string>
+-    <string name="welcome_note">OpenTune is an independent app and is not affiliated with TIDAL</string>
++    <string name="welcome_note">CarTune is an independent app and is not affiliated with TIDAL</string>
+ 
+     <!-- Search -->
+     <string name="search_tab_top">Top</string>
+@@ -318,7 +318,7 @@
+     <string name="source_output_blocked">%1$d-bit not supported on this phone</string>
+     <string name="source_label">SOURCE</string>
+     <string name="eq_title">Equalizer</string>
+-    <string name="eq_unavailable">This device has no equalizer that OpenTune can use</string>
++    <string name="eq_unavailable">This device has no equalizer that CarTune can use</string>
+     <string name="eq_use">Use equalizer</string>
+     <string name="eq_flat">Flat</string>
+     <string name="unit_hz">%1$d Hz</string>
+@@ -376,7 +376,7 @@
+     <string name="setup_title">Permissions</string>
+     <string name="setup_notifications">Notifications</string>
+     <string name="setup_notifications_text">Shows download progress</string>
+-    <string name="setup_intro">OpenTune requires the following permissions.</string>
++    <string name="setup_intro">CarTune requires the following permissions.</string>
+     <string name="setup_required">Required</string>
+     <string name="setup_optional">Optional</string>
+     <string name="setup_folder_text">Saved to %1$s</string>
+@@ -418,7 +418,7 @@
+     <string name="settings_bitperfect_text">Sends audio to a USB DAC without resampling. Requires Android 14 or later.</string>
+     <string name="settings_general">General</string>
+     <string name="settings_theme">Theme</string>
+-    <string name="settings_permissions_text">Controls what OpenTune can access</string>
++    <string name="settings_permissions_text">Controls what CarTune can access</string>
+     <string name="settings_scrobble_on">On · %1$s</string>
+     <string name="settings_backup">Back up data</string>
+     <string name="settings_backup_text">Settings, local playlists and listening history</string>
+@@ -465,9 +465,15 @@
+     <string name="settings_mobile_downloads">Download over mobile data</string>
+     <string name="settings_updates">Check for updates</string>
+     <string name="settings_updates_text">Checks for a new version when the app opens</string>
++    <string name="settings_autostart">Autostart playback</string>
++    <string name="settings_autostart_text">Continues your music when the screen turns on or is unlocked, and after a restart</string>
++    <string name="autostart_ready">Ready to play when the screen turns on</string>
+     <string name="update_title">Update available</string>
+-    <string name="update_text">OpenTune %1$s is available</string>
+-    <string name="update_download">Download</string>
++    <string name="update_text">CarTune %1$s is available</string>
++    <string name="update_download">Update</string>
++    <string name="update_downloading">Downloading %1$d%%</string>
++    <string name="update_installing">Waiting for Android to install the update</string>
++    <string name="update_failed">The update failed. Check your connection and try again.</string>
+     <string name="update_later">Later</string>
+     <string name="settings_experimental">Experimental</string>
+     <string name="settings_experimental_text">Features that are still in development and may change or not work correctly</string>
+@@ -601,19 +607,19 @@
+     <string name="error_sign_in_declined">Sign-in was cancelled or declined on TIDAL. Start a new sign-in.</string>
+     <string name="error_sign_in_no_code">TIDAL did not return an authorization code</string>
+     <string name="error_sign_in_used">This sign-in expired or was already used. Start a new sign-in.</string>
+-    <string name="error_sign_in_config_rejected">TIDAL no longer accepts this version of OpenTune for sign-in. Update the app and try again.</string>
++    <string name="error_sign_in_config_rejected">TIDAL no longer accepts this version of CarTune for sign-in. Update the app and try again.</string>
+     <string name="error_sign_in_failed">TIDAL could not finish sign-in. Start a new sign-in and try again.</string>
+     <string name="error_sign_in_required">Sign in to TIDAL to continue</string>
+     <string name="error_session_expired">Your TIDAL session expired. Sign in again.</string>
+     <string name="error_session_not_renewed">Your session could not be renewed</string>
+     <string name="error_lossy_audio">TIDAL returned lossy audio instead of lossless. Sign in again, or choose High quality to allow AAC.</string>
+     <string name="error_preview_only">TIDAL sent only a 30-second preview. Your subscription may have ended.</string>
+-    <string name="error_stream_invalid">TIDAL sent a stream that OpenTune cannot read</string>
++    <string name="error_stream_invalid">TIDAL sent a stream that CarTune cannot read</string>
+     <string name="error_stream_unsupported">This stream format is not supported</string>
+     <string name="error_protected_stream">This stream requires content protection that this app does not support</string>
+     <string name="error_refresh_playlist">Refresh this playlist before editing it</string>
+     <string name="error_playlist_changed">This playlist changed elsewhere. Refresh it before editing again.</string>
+-    <string name="error_unreadable_response">TIDAL sent a response that OpenTune cannot read</string>
++    <string name="error_unreadable_response">TIDAL sent a response that CarTune cannot read</string>
+     <string name="error_http_forbidden">TIDAL refused the request. Your subscription may have ended.</string>
+     <string name="error_http_not_found">This item is no longer available in your region</string>
+     <string name="error_http_rate_limit">TIDAL is limiting requests. Wait a moment and try again.</string>
+@@ -626,8 +632,8 @@
+     <string name="error_scrobble_address_invalid">The server address is not valid</string>
+     <string name="error_not_available_offline">This track is not available offline. Download it first.</string>
+     <string name="error_track_missing">This track is no longer in the library</string>
+-    <string name="error_backup_invalid">This file is not an OpenTune backup</string>
+-    <string name="error_backup_too_new">This backup comes from a newer version of OpenTune</string>
++    <string name="error_backup_invalid">This file is not a CarTune backup</string>
++    <string name="error_backup_too_new">This backup comes from a newer version of CarTune</string>
+     <string name="error_connection">The connection failed. Check your network and try again.</string>
+     <string name="error_generic">The request could not be completed. Try again.</string>
+     <string name="error_playback_stopped">Playback stopped. Check the connection or choose another track.</string>
+diff --git a/core/src/main/kotlin/io/github/yyan115/opentune/core/FlacMp4.kt b/core/src/main/kotlin/io/github/yyan115/opentune/core/FlacMp4.kt
+index f398cb0..bd638a1 100644
+--- a/core/src/main/kotlin/io/github/yyan115/opentune/core/FlacMp4.kt
++++ b/core/src/main/kotlin/io/github/yyan115/opentune/core/FlacMp4.kt
+@@ -9,6 +9,7 @@ import java.io.OutputStream
+ /** Clear, single-track FLAC in ISO BMFF, as specified in Xiph's isoflac mapping. */
+ object FlacMp4 {
+     private const val MAX_SEGMENT = 256L * 1024 * 1024
++    private const val MAX_DURATION_US = 24L * 3600 * 1_000_000
+     private data class Box(val type: String, val payload: Int, val end: Int)
+ 
+     /** A cover picture for the FLAC file. [mime] is the type of the image, such as image/jpeg. */
+@@ -17,7 +18,8 @@ object FlacMp4 {
+     fun flacHeader(
+         initialization: ByteArray,
+         tags: Map<String, String> = emptyMap(),
+-        picture: Picture? = null
++        picture: Picture? = null,
++        durationUs: Long = 0
+     ): ByteArray {
+         if (initialization.size > 2 * 1024 * 1024) {
+             throw IOException("The audio initialization is too large.")
+@@ -73,6 +75,7 @@ object FlacMp4 {
+             }
+             position += length + 4
+         }
++        fillSampleCount(blocks.first(), durationUs)
+         if (tags.isNotEmpty()) blocks += comments(tags)
+         if (picture != null) blocks += pictureBlock(picture)
+         blocks.last()[0] = (blocks.last()[0].toInt() or 0x80).toByte()
+@@ -82,6 +85,17 @@ object FlacMp4 {
+         }.toByteArray()
+     }
+ 
++    private fun fillSampleCount(info: ByteArray, durationUs: Long) {
++        fun at(index: Int) = info[index].toLong() and 255
++        val known = ((at(17) and 15) shl 32) or (at(18) shl 24) or (at(19) shl 16) or
++            (at(20) shl 8) or at(21)
++        if (known != 0L || durationUs !in 1..MAX_DURATION_US) return
++        val rate = (at(14) shl 12) or (at(15) shl 4) or (at(16) shr 4)
++        val samples = durationUs * rate / 1_000_000
++        info[17] = ((at(17) and 0xF0) or ((samples shr 32) and 15)).toByte()
++        for (index in 0..3) info[18 + index] = (samples shr (24 - index * 8)).toByte()
++    }
++
+     /**
+      * The front cover as a FLAC picture block. The size of the picture is not known to the header,
+      * so the fields for it stay zero.
+diff --git a/core/src/main/kotlin/io/github/yyan115/opentune/core/SegmentIndex.kt b/core/src/main/kotlin/io/github/yyan115/opentune/core/SegmentIndex.kt
+new file mode 100644
+index 0000000..a058735
+--- /dev/null
++++ b/core/src/main/kotlin/io/github/yyan115/opentune/core/SegmentIndex.kt
+@@ -0,0 +1,37 @@
++package io.github.yyan115.opentune.core
++
++import java.io.ByteArrayOutputStream
++import java.io.DataOutputStream
++
++object SegmentIndex {
++    data class Segment(val bytes: Long, val durationUs: Long)
++
++    const val MAX_SEGMENTS = 65_535
++
++    fun box(segments: List<Segment>): ByteArray {
++        require(segments.size in 1..MAX_SEGMENTS)
++        require(segments.all { it.bytes in 1..Int.MAX_VALUE && it.durationUs in 0..Int.MAX_VALUE })
++        val result = ByteArrayOutputStream()
++        DataOutputStream(result).use { output ->
++            output.writeInt(HEADER_BYTES + segments.size * ENTRY_BYTES)
++            output.write("sidx".toByteArray(Charsets.ISO_8859_1))
++            output.writeInt(0)
++            output.writeInt(1)
++            output.writeInt(1_000_000)
++            output.writeInt(0)
++            output.writeInt(0)
++            output.writeShort(0)
++            output.writeShort(segments.size)
++            for (segment in segments) {
++                output.writeInt(segment.bytes.toInt())
++                output.writeInt(segment.durationUs.toInt())
++                output.writeInt(STARTS_WITH_KEY_SAMPLE)
++            }
++        }
++        return result.toByteArray()
++    }
++
++    private const val HEADER_BYTES = 32
++    private const val ENTRY_BYTES = 12
++    private const val STARTS_WITH_KEY_SAMPLE = 0x90000000.toInt()
++}
+diff --git a/core/src/main/kotlin/io/github/yyan115/opentune/core/UpdateCheck.kt b/core/src/main/kotlin/io/github/yyan115/opentune/core/UpdateCheck.kt
+index 818838f..ee11770 100644
+--- a/core/src/main/kotlin/io/github/yyan115/opentune/core/UpdateCheck.kt
++++ b/core/src/main/kotlin/io/github/yyan115/opentune/core/UpdateCheck.kt
+@@ -3,7 +3,12 @@ package io.github.yyan115.opentune.core
+ /**
+  * A published release of the app: its version without the leading "v" and the address of its page.
+  */
+-data class ReleaseNotice(val version: String, val url: String)
++data class ReleaseNotice(
++    val version: String,
++    val url: String,
++    val apk: String? = null,
++    val sha256: String? = null
++)
+ 
+ /** Finds out whether a newer release exists, from the list of releases that GitHub returns. */
+ object UpdateCheck {
+@@ -19,7 +24,19 @@ object UpdateCheck {
+                     it.optString("html_url").isNotBlank()
+             }
+             .map {
+-                ReleaseNotice(it.getString("tag_name").removePrefix("v"), it.getString("html_url"))
++                val assets = it.optJSONArray("assets")
++                val apk = (0 until (assets?.length() ?: 0))
++                    .mapNotNull { index -> assets?.optJSONObject(index) }
++                    .firstOrNull { asset -> asset.optString("name").endsWith(".apk") }
++                ReleaseNotice(
++                    it.getString("tag_name").removePrefix("v"),
++                    it.getString("html_url"),
++                    apk?.optString("browser_download_url")
++                        ?.takeIf { address -> address.startsWith("https://github.com/") },
++                    apk?.optString("digest")
++                        ?.takeIf { digest -> digest.startsWith("sha256:") }
++                        ?.removePrefix("sha256:")
++                )
+             }
+             .filter { parts(it.version) != null }
+             .maxWithOrNull { a, b -> compare(parts(a.version)!!, parts(b.version)!!) }
+diff --git a/core/src/test/kotlin/io/github/yyan115/opentune/core/SegmentIndexTest.kt b/core/src/test/kotlin/io/github/yyan115/opentune/core/SegmentIndexTest.kt
+new file mode 100644
+index 0000000..0007310
+--- /dev/null
++++ b/core/src/test/kotlin/io/github/yyan115/opentune/core/SegmentIndexTest.kt
+@@ -0,0 +1,22 @@
++package io.github.yyan115.opentune.core
++
++import java.nio.ByteBuffer
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class SegmentIndexTest {
++    @Test fun theBoxListsTheSizeAndTheDurationOfEverySegment() {
++        val box = SegmentIndex.box(
++            listOf(SegmentIndex.Segment(1_000, 4_000_000), SegmentIndex.Segment(700, 2_500_000))
++        )
++        val read = ByteBuffer.wrap(box)
++        assertEquals(56, box.size)
++        assertEquals(box.size, read.getInt(0))
++        assertEquals("sidx", String(box, 4, 4, Charsets.ISO_8859_1))
++        assertEquals(2, read.getShort(30).toInt())
++        assertEquals(1_000, read.getInt(32))
++        assertEquals(4_000_000, read.getInt(36))
++        assertEquals(700, read.getInt(44))
++        assertEquals(2_500_000, read.getInt(48))
++    }
++}

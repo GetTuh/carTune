@@ -125,7 +125,14 @@ android {
         version = release(37) { minorApiLevel = 1 }
     }
     defaultConfig {
-        applicationId = "io.github.yyan115.opentune"
+        applicationId = providers.environmentVariable("OPENTUNE_APPLICATION_ID")
+            .getOrElse("io.github.yyan115.opentune")
+        buildConfigField(
+            "String",
+            "UPDATE_REPOSITORY",
+            "\"" + providers.environmentVariable("GITHUB_REPOSITORY")
+                .getOrElse("yyan115/tidal-app") + "\""
+        )
         minSdk = 29
         targetSdk = 36
         versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]

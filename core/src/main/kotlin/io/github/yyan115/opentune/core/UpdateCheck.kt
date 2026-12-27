@@ -3,7 +3,12 @@ package io.github.yyan115.opentune.core
 /**
  * A published release of the app: its version without the leading "v" and the address of its page.
  */
-data class ReleaseNotice(val version: String, val url: String)
+data class ReleaseNotice(
+    val version: String,
+    val url: String,
+    val apk: String? = null,
+    val sha256: String? = null
+)
 
 /** Finds out whether a newer release exists, from the list of releases that GitHub returns. */
 object UpdateCheck {
@@ -19,7 +24,19 @@ object UpdateCheck {
                     it.optString("html_url").isNotBlank()
             }
             .map {
-                ReleaseNotice(it.getString("tag_name").removePrefix("v"), it.getString("html_url"))
+                val assets = it.optJSONArray("assets")
+                val apk = (0 until (assets?.length() ?: 0))
+                    .mapNotNull { index -> assets?.optJSONObject(index) }
+                    .firstOrNull { asset -> asset.optString("name").endsWith(".apk") }
+                ReleaseNotice(
+                    it.getString("tag_name").removePrefix("v"),
+                    it.getString("html_url"),
+                    apk?.optString("browser_download_url")
+                        ?.takeIf { address -> address.startsWith("https://github.com/") },
+                    apk?.optString("digest")
+                        ?.takeIf { digest -> digest.startsWith("sha256:") }
+                        ?.removePrefix("sha256:")
+                )
             }
             .filter { parts(it.version) != null }
             .maxWithOrNull { a, b -> compare(parts(a.version)!!, parts(b.version)!!) }

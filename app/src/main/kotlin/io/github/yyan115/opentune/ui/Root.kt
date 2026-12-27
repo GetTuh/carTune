@@ -75,6 +75,7 @@ import io.github.yyan115.opentune.core.Release
 import io.github.yyan115.opentune.core.ReleaseType
 import io.github.yyan115.opentune.core.Track
 import io.github.yyan115.opentune.core.isDevicePlaylist
+import io.github.yyan115.opentune.data.AppUpdater
 import io.github.yyan115.opentune.data.openOrLog
 import kotlinx.coroutines.launch
 
@@ -1061,19 +1062,42 @@ fun OpenTuneRoot(
         )
     }
     state.update?.let { found ->
+        val updateStep by vm.app.updater.step.collectAsStateWithLifecycle()
         AppDialog(
             stays = true,
             onDismissRequest = vm::dismissUpdate,
             title = { Text(stringResource(R.string.update_title)) },
-            text = { Text(stringResource(R.string.update_text, found.version)) },
+            text = {
+                Text(
+                    when (val step = updateStep) {
+                        AppUpdater.Step.Idle -> stringResource(R.string.update_text, found.version)
+
+                        is AppUpdater.Step.Downloading ->
+                            stringResource(R.string.update_downloading, step.percent)
+
+                        AppUpdater.Step.Installing -> stringResource(R.string.update_installing)
+
+                        AppUpdater.Step.Failed -> stringResource(R.string.update_failed)
+                    }
+                )
+            },
             confirmButton = {
-                DialogConfirm(onClick = {
-                    context.openOrLog(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(found.url)),
-                        "release page"
-                    )
-                    vm.dismissUpdate()
-                }) { Text(stringResource(R.string.update_download)) }
+                DialogConfirm(
+                    onClick = {
+                        if (found.apk != null && found.sha256 != null) {
+                            vm.app.updater.start(found)
+                        } else {
+                            context.openOrLog(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(found.url)),
+                                "release page"
+                            )
+                            vm.dismissUpdate()
+                        }
+                    },
+                    // Android does not say when its question was left without an answer, so
+                    // the update can start again while it waits.
+                    enabled = updateStep !is AppUpdater.Step.Downloading
+                ) { Text(stringResource(R.string.update_download)) }
             },
             dismissButton = {
                 DialogDismiss(onClick = vm::dismissUpdate) {

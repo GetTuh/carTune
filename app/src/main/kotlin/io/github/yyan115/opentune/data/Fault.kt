@@ -50,6 +50,7 @@ enum class Fault(val text: String, val storedData: Boolean = false) {
     CAR_BROWSE_FAILED("car list load failed"),
     SCROBBLE_FAILED("listen upload failed"),
     UPDATE_CHECK_FAILED("update check failed"),
+    UPDATE_FAILED("update failed"),
 
     // Downloads and files
     DOWNLOAD_FAILED("download failed"),

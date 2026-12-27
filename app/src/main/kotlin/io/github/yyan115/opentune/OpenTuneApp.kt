@@ -73,6 +73,7 @@ open class OpenTuneApp :
      * of a song. Its jobs run off the main thread.
      */
     val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val updater by lazy { io.github.yyan115.opentune.data.AppUpdater(this) }
     val updates by lazy {
         io.github.yyan115.opentune.data.UpdateChecker(http, { detail, cause ->
             debugLog.fault(io.github.yyan115.opentune.data.Fault.UPDATE_CHECK_FAILED, detail, cause)
@@ -112,6 +113,9 @@ open class OpenTuneApp :
     val exporter by lazy { OfflineExporter(this) }
     val downloadFiles by lazy { io.github.yyan115.opentune.data.DownloadFiles(this) }
     val downloads by lazy { io.github.yyan115.opentune.data.Downloads(this) }
+    val downloadedLyrics by lazy {
+        io.github.yyan115.opentune.data.DownloadedLyrics(this)
+    }
     val folders by lazy { io.github.yyan115.opentune.data.LocalFolders(this) }
     val sources by lazy { AudioSources(this) }
 

@@ -1349,14 +1349,6 @@ fun SettingsScreen(
             }
             item {
                 SwitchRow(
-                    OpenTuneIcons.CloudOff,
-                    stringResource(R.string.status_offline),
-                    settings.offline,
-                    { value -> vm.settings { it.copy(offline = value) } }
-                )
-            }
-            item {
-                SwitchRow(
                     OpenTuneIcons.SignalCellularAlt,
                     stringResource(R.string.settings_mobile_downloads),
                     !settings.downloadOnWifi,
@@ -1411,6 +1403,15 @@ fun SettingsScreen(
                     trailing = { Icon(OpenTuneIcons.ChevronRight, null) }
                 )
             }
+        }
+        item {
+            SwitchRow(
+                OpenTuneIcons.PlayArrow,
+                stringResource(R.string.settings_autostart),
+                settings.autostart,
+                { value -> vm.settings { it.copy(autostart = value) } },
+                stringResource(R.string.settings_autostart_text)
+            )
         }
         item {
             SwitchRow(

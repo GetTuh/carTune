@@ -6,10 +6,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.exoplayer.dash.DashUtil
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.dash.manifest.RangedUri
+import androidx.media3.exoplayer.dash.manifest.Representation
 import io.github.yyan115.opentune.OpenTuneApp
 import io.github.yyan115.opentune.R
 import io.github.yyan115.opentune.core.FlacMp4
 import io.github.yyan115.opentune.core.ProtectedStreamException
+import io.github.yyan115.opentune.core.SegmentIndex
 import io.github.yyan115.opentune.core.Track
 import io.github.yyan115.opentune.core.takeWholeSigns
 import io.github.yyan115.opentune.core.wellFormed
@@ -137,14 +140,47 @@ class OfflineExporter(private val app: OpenTuneApp) {
             ).use { input ->
                 if (flac && position == 0) {
                     val initialization = initializationBytes(input)
-                    output.write(FlacMp4.flacHeader(initialization, tags(track), cover))
+                    val header = FlacMp4.flacHeader(
+                        initialization,
+                        tags(track),
+                        cover,
+                        manifest.getPeriodDurationUs(0)
+                    )
+                    output.write(header)
                 } else if (flac) {
                     val _ = FlacMp4.copyFrames(input, output)
                 } else {
                     input.copyTo(output, 64 * 1024)
                 }
             }
+            if (!flac && position == 0 && count <= SegmentIndex.MAX_SEGMENTS) {
+                val periodUs = manifest.getPeriodDurationUs(0)
+                val last = index.firstSegmentNum + count
+                val segments = (index.firstSegmentNum until last).map { number ->
+                    currentCoroutineContext().ensureActive()
+                    SegmentIndex.Segment(
+                        sizeOf(representation, base, index.getSegmentUrl(number)),
+                        index.getDurationUs(number, periodUs)
+                    )
+                }
+                output.write(SegmentIndex.box(segments))
+            }
             onProgress(((position + 1) * 100L / (count + 1)).toInt())
+        }
+    }
+
+    private fun sizeOf(representation: Representation, base: String, range: RangedUri): Long {
+        val spec = DashUtil.buildDataSpec(representation, base, range, 0, emptyMap())
+        val source = app.sources.dataSource(offlineOnly = true).createDataSource()
+        return DataSourceInputStream(source, spec).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            var size = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                size += read
+            }
+            size
         }
     }
 
