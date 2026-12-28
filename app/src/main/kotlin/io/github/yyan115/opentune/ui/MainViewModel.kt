@@ -1080,6 +1080,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun previous() {
         withPlayer { it.skipBack() }
     }
+
+    /**
+     * Plays the previous track, however far the current one has played. A swipe back always means
+     * the track before, unlike the button, which first goes back to the start of the track.
+     */
+    fun previousTrack() {
+        withPlayer { player ->
+            if (player.hasPreviousMediaItem()) {
+                player.seekToPreviousMediaItem()
+            } else {
+                player.seekTo(0)
+            }
+        }
+    }
     fun toggleShuffle() {
         withPlayer { it.shuffleModeEnabled = !it.shuffleModeEnabled }
     }

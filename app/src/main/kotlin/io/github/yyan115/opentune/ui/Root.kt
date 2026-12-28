@@ -567,7 +567,7 @@ fun OpenTuneRoot(
                                             vm.stopPlayback()
                                             nowPlaying = false
                                         },
-                                        onPrevious = vm::previous,
+                                        onPrevious = vm::previousTrack,
                                         sheet = sheet,
                                         onSheetReleased = { nowPlaying = it },
                                         onEnd = {
