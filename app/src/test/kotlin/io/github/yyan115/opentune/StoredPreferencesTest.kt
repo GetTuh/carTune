@@ -95,7 +95,8 @@ class StoredPreferencesTest {
             quality = AudioQuality.entries.random(random),
             mobileQuality = AudioQuality.entries.random(random),
             downloadOnWifi = random.nextBoolean(),
-            offline = random.nextBoolean(),
+            // The car build always starts online, so offline is not kept.
+            offline = false,
             theme = themes.random(random),
             normalization = listOf("off", "track", "album").random(random),
             equalizer = random.nextBoolean(),
@@ -115,6 +116,8 @@ class StoredPreferencesTest {
                 .random(random),
             visualizer = random.nextBoolean(),
             checkUpdates = random.nextBoolean(),
+            autostart = random.nextBoolean(),
+            playOnLaunch = random.nextBoolean(),
             setupPending = random.nextBoolean(),
             setupShown = random.nextBoolean(),
             downloadFolder = folders.random(random)
