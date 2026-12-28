@@ -278,11 +278,13 @@ data class ListPosition(
  * A list that is shorter than this many screens is scrolled through by hand, so it shows no
  * scrollbar.
  */
-const val MIN_SCREENS = 4
-private const val HIDE_AFTER_MS = 1_500L
+const val MIN_SCREENS = 3
+private const val HIDE_AFTER_MS = 3_000L
 private const val FADE_IN_MS = 150
 private const val FADE_OUT_MS = 300
-private val THUMB_WIDTH = 6.dp
-private val THUMB_HEIGHT = 48.dp
-private val TOUCH_WIDTH = 32.dp
-private val BUBBLE_SIZE = 56.dp
+// A car screen is used at arm's length, so the thumb is wide and tall and its strip catches a finger
+// that lands near it.
+private val THUMB_WIDTH = 16.dp
+private val THUMB_HEIGHT = 88.dp
+private val TOUCH_WIDTH = 64.dp
+private val BUBBLE_SIZE = 72.dp

@@ -9,10 +9,10 @@ import org.junit.Test
 class ListPositionTest {
     private val rows = List(10) { 100 }
 
-    @Test fun aListIsLongFromFourScreens() {
+    @Test fun aListIsLongFromThreeScreens() {
         assertFalse(
             ListPosition.of(
-                total = 39,
+                total = 29,
                 viewport = 1_000,
                 sizes = rows,
                 first = 0,
@@ -22,7 +22,7 @@ class ListPositionTest {
         )
         assertTrue(
             ListPosition.of(
-                total = 40,
+                total = 30,
                 viewport = 1_000,
                 sizes = rows,
                 first = 0,
