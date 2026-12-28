@@ -73,6 +73,7 @@ import io.github.yyan115.opentune.playback.QueueTracks
 import io.github.yyan115.opentune.playback.SavedQueueFiles
 import io.github.yyan115.opentune.playback.manualMarks
 import io.github.yyan115.opentune.playback.newQueue
+import io.github.yyan115.opentune.playback.removeSongArgs
 import io.github.yyan115.opentune.playback.skipBack
 import io.github.yyan115.opentune.problemText
 import io.github.yyan115.opentune.textRes
@@ -152,9 +153,15 @@ data class AppState(
     /** Why the last sign-in failed. */
     val error: String? = null,
     val message: String? = null,
+    /** Whether [message] waits until the listener can see the place where messages show. */
+    val messageWaits: Boolean = false,
     val signingIn: Boolean = false,
     /** The pages over the main screens. The one that opened last is shown. */
     val opened: OpenPages = OpenPages(),
+    /** What the last link names, while it waits for the listener to finish over the pages. */
+    val waitingLink: LinkArrival? = null,
+    /** A link has opened its page, and the root has not closed what lies over it yet. */
+    val linkArrived: Boolean = false,
     val downloads: DownloadQueueState = DownloadQueueState(),
     val playback: PlaybackState = PlaybackState(),
     /** Whether the song that plays waits for its download or is downloaded now. */
@@ -259,6 +266,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     private val work = AccountWork(viewModelScope)
     private val pages = PageOpener(app, work, ui)
+
+    /** The page of the last link that was tapped. */
+    internal val linkPage = LinkPage(ui) {
+        closeAll()
+        open(it)
+    }
 
     private var loginJob: Job? = null
     private var lyricsJob: Job? = null
@@ -587,10 +600,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchRetry.update { it + 1 }
     }
     fun messageShown() {
-        ui.update { it.copy(message = null) }
+        ui.update { it.copy(message = null, messageWaits = false) }
     }
-    fun notify(message: String) {
-        ui.update { it.copy(message = message) }
+
+    /** Shows [message]. One that [waits] is not lost while something covers the messages. */
+    fun notify(message: String, waits: Boolean = false) {
+        ui.update { it.copy(message = message, messageWaits = waits) }
     }
 
     fun beginBrowserLogin(): PkceLogin {
@@ -829,9 +844,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Opens the item of a link. A link that is still loading gives way to the next one, so that a
      * slow answer cannot open over a later link.
      */
-    fun openLink(link: TidalLink) {
+    fun openLink(link: TidalLink, windows: Windows) {
         app.debugLog.add(Category.APP, "link opened: ${link.type.name.lowercase()}")
         linkJob?.cancel()
+        linkPage.tapped(windows)
         linkJob = work.launch { load(link) }
     }
 
@@ -846,11 +862,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun load(link: TidalLink) {
         if (!app.tidal.signedIn) {
-            notify(app.getString(R.string.link_connect))
+            notify(app.getString(R.string.link_connect), waits = true)
             return
         }
         if (ui.value.settings.offline) {
-            notify(app.getString(R.string.link_failed))
+            notify(app.getString(R.string.link_failed), waits = true)
             return
         }
         try {
@@ -867,10 +883,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val songs = if (album.id.isBlank()) emptyList() else app.tidal.allTracks(album)
                     awaitPlayer()
-                    if (album.id.isNotBlank()) {
-                        closeAll()
-                        open(album)
-                    }
+                    linkPage.arrive(album.takeIf { it.id.isNotBlank() })
                     val index = songs.indexOfFirst { it.id == track.id }
                     if (index >= 0) {
                         play(songs, index, album.title)
@@ -879,27 +892,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                TidalLink.Type.ALBUM -> show(app.tidal.release(ReleaseType.ALBUM, link.id))
+                TidalLink.Type.ALBUM -> linkPage.arrive(
+                    app.tidal.release(ReleaseType.ALBUM, link.id)
+                )
 
-                TidalLink.Type.ARTIST -> show(app.tidal.release(ReleaseType.ARTIST, link.id))
+                TidalLink.Type.ARTIST -> linkPage.arrive(
+                    app.tidal.release(ReleaseType.ARTIST, link.id)
+                )
 
-                TidalLink.Type.PLAYLIST -> show(app.tidal.release(ReleaseType.PLAYLIST, link.id))
+                TidalLink.Type.PLAYLIST -> linkPage.arrive(
+                    app.tidal.release(ReleaseType.PLAYLIST, link.id)
+                )
 
-                TidalLink.Type.VIDEO -> show(app.tidal.release(ReleaseType.VIDEO, link.id))
+                TidalLink.Type.VIDEO -> linkPage.arrive(
+                    app.tidal.release(ReleaseType.VIDEO, link.id)
+                )
 
-                TidalLink.Type.MIX -> show(Release(link.id, "", "", type = ReleaseType.MIX))
+                TidalLink.Type.MIX -> linkPage.arrive(
+                    Release(link.id, "", "", type = ReleaseType.MIX)
+                )
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             app.debugLog.fault(Fault.LINK_FAILED, null, error)
-            notify(app.getString(R.string.link_failed))
+            notify(app.getString(R.string.link_failed), waits = true)
         }
-    }
-
-    private fun show(release: Release) {
-        closeAll()
-        open(release)
     }
 
     /** Opens an album, artist, mix or playlist, or starts a music video. */
@@ -1421,9 +1439,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             controller?.let { player ->
                 if (track.isFile) {
-                    (player.mediaItemCount - 1 downTo 0).filter {
-                        player.getMediaItemAt(it).mediaId == track.id
-                    }.forEach(player::removeMediaItem)
+                    // The service takes every place of the song out together.
+                    player.sendCustomCommand(
+                        PlaybackCommands.RemoveSong,
+                        removeSongArgs(track.id)
+                    )
                 } else if (player.currentMediaItem?.mediaId == track.id) {
                     player.stop()
                 }

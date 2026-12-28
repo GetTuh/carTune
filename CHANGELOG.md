@@ -140,6 +140,19 @@ All notable changes to OpenTune are listed here. The format follows [Keep a Chan
 - Another song playing after a tap on the top search result
 - Screen turning off in the middle of a music video
 - Page of a TIDAL link or a notification hidden behind a music video, a menu or a dialog
+- Player, menu or Settings closed by a TIDAL link that cannot be opened
+- Full player that Back and its button could not close after a swipe up while it closed
+- Half-typed name lost when a TIDAL link was opened
+- Music video starting over after a change to dark mode or of the text size
+- Music video starting to play with the screen off
+- Play button of a music video doing nothing after its end
+- Play button of a music video doing nothing after the video failed
+- Controls of a music video disappearing while a screen reader is on
+- Error message of a music video hidden behind the play button
+- Loading indicator of a music video hidden behind the play button
+- Music breaking off when shuffle is switched on or off in a play queue with thousands of songs
+- Music breaking off when AI content is switched off with thousands of songs in the play queue
+- Music video stopping on its way into the picture-in-picture window on Android 17
 
 ## [0.8.5] - 2026-12-20
 
