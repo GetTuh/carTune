@@ -773,7 +773,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sync() {
         if (!app.tidal.signedIn || ui.value.settings.offline || ui.value.syncing) return
-        app.background.launch { app.downloadedLyrics.fill() }
+        // The lyrics of downloads are fetched after the sync and the first screen had the network
+        // and the database to themselves, so that they never slow down the start of the app.
+        app.background.launch {
+            delay(LYRICS_FILL_DELAY_MS)
+            app.downloadedLyrics.fill()
+        }
         work.launch {
             // Taken at the start. A change whose answer is lost during this load may be missing in
             // it, so it gets a load of its own.
@@ -2408,6 +2413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val MISSING_LYRICS_MS = 7 * 24 * 3600_000L
         const val NETWORK_LOST_MS = 5_000L
+        const val LYRICS_FILL_DELAY_MS = 20_000L
     }
 
     override fun onCleared() {
