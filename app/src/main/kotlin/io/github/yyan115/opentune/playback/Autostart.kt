@@ -11,8 +11,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -42,9 +46,34 @@ class AutostartService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private var registered = false
+
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIFICATION, notification())
+        // Android 15 lets no receiver of BOOT_COMPLETED start a service of media playback, and the
+        // service then failed at every start of the car. It waits as a special use instead, and the
+        // player service takes the media playback type itself once music plays.
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION,
+                notification(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                }
+            )
+        } catch (error: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException is an IllegalStateException.
+            app.debugLog.add(
+                DebugLog.Category.PLAYER,
+                "autostart could not wait in the foreground: ${DebugLog.describe(error)}"
+            )
+            stopSelf()
+            return
+        }
+        registered = true
         ContextCompat.registerReceiver(
             this,
             screen,
@@ -66,7 +95,7 @@ class AutostartService : Service() {
     }
 
     override fun onDestroy() {
-        unregisterReceiver(screen)
+        if (registered) unregisterReceiver(screen)
         scope.cancel()
         super.onDestroy()
     }
@@ -87,14 +116,20 @@ class AutostartService : Service() {
             connection.addListener({
                 try {
                     val player = connection.get()
-                    if (!player.isPlaying) {
-                        app.debugLog.add(DebugLog.Category.PLAYER, "autostart: playing")
-                        if (player.playbackState == Player.STATE_IDLE &&
-                            player.mediaItemCount > 0
-                        ) {
-                            player.prepare()
-                        }
-                        player.play()
+                    if (player.isPlaying) return@addListener
+                    // A player that was started without the screen holds no queue yet. The saved
+                    // queue is brought back first, because play() on an empty player does nothing.
+                    if (player.mediaItemCount == 0) {
+                        val restored = player.sendCustomCommand(
+                            PlaybackCommands.Restore,
+                            Bundle.EMPTY
+                        )
+                        restored.addListener(
+                            { start(player) },
+                            ContextCompat.getMainExecutor(this@AutostartService)
+                        )
+                    } else {
+                        start(player)
                     }
                 } catch (error: ExecutionException) {
                     app.debugLog.add(
@@ -109,6 +144,16 @@ class AutostartService : Service() {
                 MediaController.releaseFuture(connection)
             }
         }
+    }
+
+    private fun start(player: MediaController) {
+        if (!player.isConnected || player.isPlaying) return
+        if (player.mediaItemCount == 0) {
+            app.debugLog.add(DebugLog.Category.PLAYER, "autostart: no saved queue")
+            return
+        }
+        app.debugLog.add(DebugLog.Category.PLAYER, "autostart: playing")
+        player.resumeFromLaunch()
     }
 
     private fun notification(): Notification {
@@ -157,6 +202,16 @@ class AutostartService : Service() {
             }
         }
     }
+}
+
+/**
+ * Starts the queue that the player holds, from where it stood: a player that ended plays its queue
+ * from the start, and a player that stopped with an error or was never prepared is prepared first.
+ */
+fun Player.resumeFromLaunch() {
+    if (playbackState == Player.STATE_ENDED) seekToDefaultPosition()
+    if (playerError != null || playbackState == Player.STATE_IDLE) prepare()
+    play()
 }
 
 @UnstableApi

@@ -467,6 +467,8 @@
     <string name="settings_updates_text">Checks for a new version when the app opens</string>
     <string name="settings_autostart">Autostart playback</string>
     <string name="settings_autostart_text">Continues your music when the screen turns on or is unlocked, and after a restart</string>
+    <string name="settings_play_on_launch">Start playing when the app opens</string>
+    <string name="settings_play_on_launch_text">Resumes the last queue and song as soon as the app opens</string>
     <string name="autostart_ready">Ready to play when the screen turns on</string>
     <string name="update_title">Update available</string>
     <string name="update_text">CarTune %1$s is available</string>

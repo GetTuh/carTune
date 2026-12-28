@@ -1415,6 +1415,15 @@ fun SettingsScreen(
         }
         item {
             SwitchRow(
+                OpenTuneIcons.PlayArrow,
+                stringResource(R.string.settings_play_on_launch),
+                settings.playOnLaunch,
+                { value -> vm.settings { it.copy(playOnLaunch = value) } },
+                stringResource(R.string.settings_play_on_launch_text)
+            )
+        }
+        item {
+            SwitchRow(
                 OpenTuneIcons.Refresh,
                 stringResource(R.string.settings_updates),
                 settings.checkUpdates,

@@ -64,6 +64,7 @@ import io.github.yyan115.opentune.data.MigrateDownloadsWorker
 import io.github.yyan115.opentune.data.RefreshPace
 import io.github.yyan115.opentune.data.Settings
 import io.github.yyan115.opentune.playback.AutostartService
+import io.github.yyan115.opentune.playback.resumeFromLaunch
 import io.github.yyan115.opentune.playback.PlaybackCommands
 import io.github.yyan115.opentune.playback.PlaybackFailures
 import io.github.yyan115.opentune.playback.PlaybackQuality
@@ -2146,6 +2147,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun restoreQueue(player: MediaController) {
         if (player.mediaItemCount > 0) {
             updatePlayback()
+            playOnLaunch(player)
             return
         }
         val answer = player.sendCustomCommand(PlaybackCommands.Restore, Bundle.EMPTY)
@@ -2167,7 +2169,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (!restored || player.mediaItemCount > 0) updatePlayback()
+            playOnLaunch(player)
         }, ContextCompat.getMainExecutor(app))
+    }
+
+    private var launchPlayChecked = false
+
+    /**
+     * Resumes the queue once, when the app opens and "Start playing when the app opens" is on. A
+     * player that already plays, as one that Bluetooth or the autostart started, is left alone.
+     */
+    private fun playOnLaunch(player: MediaController) {
+        if (launchPlayChecked) return
+        launchPlayChecked = true
+        if (!app.settings.state.value.playOnLaunch || player.isPlaying ||
+            player.mediaItemCount == 0
+        ) {
+            return
+        }
+        app.debugLog.add(Category.PLAYER, "playing because the app opened")
+        steps.now { player.resumeFromLaunch() }
     }
 
     fun canEdit(release: Release): Boolean = release.type == ReleaseType.PLAYLIST && (

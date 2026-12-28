@@ -53,6 +53,8 @@ data class Settings(
     /** Looks for a newer release when the app opens. */
     val checkUpdates: Boolean = true,
     val autostart: Boolean = false,
+    /** Resumes the last queue when the app opens. */
+    val playOnLaunch: Boolean = false,
     /**
      * The permissions page has to be shown, because the listener signed in for the first time and
      * the page was not shown.
@@ -141,6 +143,7 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit 
             visualizer = preferences.getBoolean("visualizer", false),
             checkUpdates = preferences.getBoolean("checkUpdates", true),
             autostart = preferences.getBoolean("autostart", false),
+            playOnLaunch = preferences.getBoolean("playOnLaunch", false),
             setupPending = preferences.getBoolean("setupPending", false),
             setupShown = preferences.getBoolean("setupShown", false),
             downloadFolder = preferences.getString("downloadFolder", "").orEmpty()
@@ -181,7 +184,8 @@ class AppSettings(context: Context, private val changed: (List<String>) -> Unit 
         "scrobbleServer" to scrobbleServer, "welcomeDone" to welcomeDone, "autoplay" to autoplay,
         "avoidRepeatMinutes" to avoidRepeatMinutes,
         "visualizer" to visualizer, "checkUpdates" to checkUpdates,
-        "autostart" to autostart, "setupPending" to setupPending,
+        "autostart" to autostart, "playOnLaunch" to playOnLaunch,
+        "setupPending" to setupPending,
         "setupShown" to setupShown,
         "downloadFolder" to downloadFolder
     )
