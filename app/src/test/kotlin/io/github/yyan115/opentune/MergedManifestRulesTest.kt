@@ -40,7 +40,12 @@ class MergedManifestRulesTest {
                 "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
                 "android.permission.POST_NOTIFICATIONS",
                 // WorkManager, to continue the jobs of the app after a restart of the phone.
+                // and the car build, to wait for the screen of the car after it starts.
                 "android.permission.RECEIVE_BOOT_COMPLETED",
+                // The car build: its updater installs a new release, and its autostart waits as a
+                // special use, which Android 15 still allows after a start of the device.
+                "android.permission.REQUEST_INSTALL_PACKAGES",
+                "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
                 // AndroidX Core, for a receiver that the app registers and does not export.
                 own + "DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
             ),
@@ -56,6 +61,7 @@ class MergedManifestRulesTest {
         assertEquals(
             setOf(
                 own + "playback.PlaybackService",
+                own + "playback.AutostartService",
                 "androidx.work.impl.foreground.SystemForegroundService",
                 "androidx.work.impl.background.systemjob.SystemJobService",
                 "androidx.room.MultiInstanceInvalidationService"
@@ -66,6 +72,8 @@ class MergedManifestRulesTest {
             setOf(
                 "androidx.media3.session.MediaButtonReceiver",
                 own + "data.DownloadCancelReceiver",
+                own + "data.UpdateReceiver",
+                own + "playback.AutostartReceiver",
                 own + "playback.NowPlayingWidget",
                 "androidx.work.impl.utils.ForceStopRunnable\$BroadcastReceiver",
                 "androidx.work.impl.background.systemalarm.RescheduleReceiver",

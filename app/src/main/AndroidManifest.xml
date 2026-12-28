@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Lets the app ask whether TIDAL's own app holds the links of TIDAL. -->
     <queries>
         <package android:name="com.aspiro.tidal" />
@@ -70,7 +71,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <service android:name=".playback.AutostartService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".playback.AutostartService" android:exported="false" android:foregroundServiceType="mediaPlayback|specialUse">
+            <!-- Waits for the screen of a car to turn on, to continue the music. -->
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Resumes music playback when a car head unit starts or its screen turns on" />
+        </service>
         <receiver android:name=".playback.NowPlayingWidget" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/now_playing_widget_info" />

@@ -1,12 +1,14 @@
 package io.github.yyan115.opentune.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 
 /** The theme that is active, for the parts of the interface that depend on whether it is dark. */
 val LocalAppTheme = staticCompositionLocalOf { appThemes.first { it.id == "dark" } }
@@ -18,7 +20,13 @@ val LocalAppTheme = staticCompositionLocalOf { appThemes.first { it.id == "dark"
 @Composable
 fun OpenTuneTheme(themeId: String, content: @Composable () -> Unit) {
     val theme = themeFor(themeId, isSystemInDarkTheme())
-    CompositionLocalProvider(LocalAppTheme provides theme, LocalThemeFonts provides theme.fonts) {
+    // The car build is tapped at arm's length, so every button, switch and box of Material takes at
+    // least this much room for a finger, more than the 48 dp of a phone.
+    CompositionLocalProvider(
+        LocalAppTheme provides theme,
+        LocalThemeFonts provides theme.fonts,
+        LocalMinimumInteractiveComponentSize provides CarMinimumTouch
+    ) {
         MaterialTheme(
             colorScheme = theme.scheme,
             typography = themeTypography(theme.fonts),
@@ -27,6 +35,9 @@ fun OpenTuneTheme(themeId: String, content: @Composable () -> Unit) {
         )
     }
 }
+
+/** The smallest touch target of a control of Material in the car build. */
+val CarMinimumTouch = 56.dp
 
 /**
  * Material's type scale in the typefaces of a theme. Headlines use the display face and everything

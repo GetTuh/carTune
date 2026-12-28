@@ -64,13 +64,14 @@ class KeptStateTest {
 
     @Test fun everySettingComesBackAsItWentIn() {
         val changed = Settings(
-            quality = AudioQuality.HIGH, mobileQuality = AudioQuality.LOW, downloadOnWifi = false,
-            offline = true, theme = "light", normalization = "album", equalizer = true,
+            quality = AudioQuality.LOSSLESS, mobileQuality = AudioQuality.LOW,
+            downloadOnWifi = false, offline = false, theme = "light", normalization = "album", equalizer = true,
             equalizerLevels = listOf(100, -200, 300), equalizerCustom = listOf(5, 6),
             equalizerUsesCustom = true, bitPerfect = true, allowAiContent = false,
             downloadSaved = true, downloadPlayed = false, scrobble = true,
             scrobbleServer = "https://listens.example.test", welcomeDone = true, autoplay = false,
-            avoidRepeatMinutes = 45, visualizer = true, checkUpdates = false, setupPending = true,
+            avoidRepeatMinutes = 45, visualizer = true, checkUpdates = false, autostart = true,
+            playOnLaunch = true, setupPending = true,
             setupShown = true, downloadFolder = "content://tree/folder"
         )
         val defaults = Settings()
@@ -80,8 +81,13 @@ class KeptStateTest {
             it.isAccessible = true
             it.get(changed) == it.get(defaults)
         }.map { it.name }
-        // The download of played tracks is off while the download of saved tracks is on.
-        assertEquals("These settings keep their default here", listOf("downloadPlayed"), same)
+        // The download of played tracks is off while the download of saved tracks is on, and the
+        // car build always starts online.
+        assertEquals(
+            "These settings keep their default here",
+            listOf("offline", "downloadPlayed"),
+            same
+        )
         AppSettings(app).update { changed }
         assertEquals(changed, AppSettings(FreshPreferences.context(application)).state.value)
         val played = Settings(downloadPlayed = true)

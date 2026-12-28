@@ -14,6 +14,7 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.yyan115.opentune.core.Track
 import io.github.yyan115.opentune.playback.PlaybackService
 import io.github.yyan115.opentune.playback.manualMarks
+import io.github.yyan115.opentune.playback.unresolvedItem
 import io.github.yyan115.opentune.ui.MainViewModel
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -139,6 +140,51 @@ class QueueOfTheAppTest {
                 assertEquals(if (row >= 2) 0 else start, held.currentMediaItemIndex)
             }
         }
+    }
+
+    @Test fun theListComesBackAfterEverySongOfItWasLoaded() {
+        val songs = songs(8, "Album")
+        model.play(songs, 0, shuffle = true)
+        until("the shuffled queue") {
+            held.shuffleModeEnabled && heldIds().toSet() == songs.map(Track::id).toSet() &&
+                heldIds() != songs.map(Track::id) && shownIds() == heldIds()
+        }
+        // The player holds another item for a song once it has read where the song is.
+        for (place in songs.indices) {
+            held.seekTo(place, 0)
+            until("song $place is loaded") {
+                held.getMediaItemAt(place).localConfiguration?.uri?.scheme == "file"
+            }
+        }
+        model.toggleShuffle()
+        untilBothHold(songs.map(Track::id))
+    }
+
+    @Test fun markedSongsThatArriveWhileAiContentIsOffLeaveOnBothSidesOfTheCurrentOne() {
+        app.settings.update { it.copy(allowAiContent = false) }
+        try {
+            // The queue is long enough for the songs before the current one to leave only after the
+            // call that tells the service of the queue.
+            val songs = songs(1_000).mapIndexed { place, song -> song.copy(ai = place % 3 == 0) }
+            held.setMediaItems(songs.map { unresolvedItem(it) }, 700, 0)
+            val kept = songs.filterNot(Track::ai).map(Track::id)
+            until("the marked songs are gone") { heldIds() == kept }
+            assertEquals(songs[700].id, held.currentMediaItem?.mediaId)
+        } finally {
+            app.settings.update { it.copy(allowAiContent = true) }
+        }
+    }
+
+    @Test fun theListIsBackWhenTheCallThatTurnsShuffleOffReturns() {
+        val songs = songs(2_000)
+        model.play(songs, 1_000)
+        untilBothHold(songs.map(Track::id))
+        held.shuffleModeEnabled = true
+        shadowOf(Looper.getMainLooper()).idle()
+        // The song that plays stood far from the place that it gets in the list.
+        held.seekTo(1_700, 0)
+        held.shuffleModeEnabled = false
+        assertEquals(songs.map(Track::id), heldIds())
     }
 
     @Test fun whatTheListenerDoesWhileAQueueIsBuiltComesAfterIt() {

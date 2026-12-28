@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,12 +48,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -189,10 +190,10 @@ fun MiniPlayer(
                 Row(
                     Modifier.fillMaxWidth().clickable(
                         onClick = onOpen
-                    ).padding(start = 10.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+                    ).padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TrackArtwork(track, null, Modifier.size(35.dp))
+                    TrackArtwork(track, null, Modifier.size(52.dp))
                     Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
                         TaggedTitle(
                             track.title,
@@ -201,8 +202,8 @@ fun MiniPlayer(
                             androidx.compose.material3.LocalTextStyle.current.merge(
                                 androidx.compose.ui.text.TextStyle(
                                     fontFamily = AppFonts.body,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp
+                                    fontSize = 16.sp,
+                                    lineHeight = 21.sp
                                 )
                             ),
                             maxLines = 1
@@ -217,8 +218,8 @@ fun MiniPlayer(
                             },
                             Modifier.padding(top = 2.dp),
                             fontFamily = AppFonts.body,
-                            fontSize = 10.sp,
-                            lineHeight = 15.sp,
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = if (state.error != null) {
@@ -235,17 +236,30 @@ fun MiniPlayer(
                     )
                     IconButton(
                         onClick = onPlay,
-                        Modifier.semantics { contentDescription = action }
+                        Modifier.size(CarTouch).semantics { contentDescription = action }
                     ) {
                         if (state.buffering) {
-                            Spinner(Modifier.size(18.dp), strokeWidth = 1.5.dp)
+                            Spinner(Modifier.size(26.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(
                                 if (state.playing) OpenTuneIcons.Pause else OpenTuneIcons.PlayArrow,
                                 null,
-                                Modifier.size(21.dp)
+                                Modifier.size(36.dp)
                             )
                         }
+                    }
+                    // A car screen gets a skip button beside play, so the next song is one tap
+                    // away from every page.
+                    IconButton(
+                        onClick = onNext,
+                        Modifier.size(CarTouch),
+                        enabled = state.nextIndex >= 0
+                    ) {
+                        Icon(
+                            OpenTuneIcons.SkipNext,
+                            stringResource(R.string.player_next),
+                            Modifier.size(34.dp)
+                        )
                     }
                 }
                 LinearProgressIndicator(
@@ -256,7 +270,7 @@ fun MiniPlayer(
                             0f
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().height(1.dp),
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
                     gapSize = 0.dp,
                     drawStopIndicator = {
                     }
@@ -304,7 +318,8 @@ fun NowPlayingScreen(
     onAlbum: (Track) -> Unit = {},
     onArtist: (Track) -> Unit = {},
     initialLyrics: Boolean = false,
-    onDrawn: (() -> Unit)? = null
+    onDrawn: (() -> Unit)? = null,
+    onOpen: () -> Unit = {}
 ) {
     val track = state.playingTrack ?: return
     val queueMessages = remember { SnackbarHostState() }
@@ -321,14 +336,23 @@ fun NowPlayingScreen(
         hasNext = state.playback.nextIndex >= 0,
         hasPrevious = state.playback.index > 0,
         onNext = vm::next,
-        onPrevious = vm::previous,
+        onPrevious = vm::previousTrack,
         onEnd = { say(atEnd) },
         onStart = { say(atStart) }
     )
     val drag = rememberDraggableState { sheet.dragBy(it) }
-    var lyrics by rememberSaveable { mutableStateOf(initialLyrics) }
-    var timer by remember { mutableStateOf(false) }
-    LaunchedEffect(track.id, lyrics) { if (lyrics) vm.loadLyrics() }
+    // Lyrics show whenever the track has them. While they load, the player keeps the layout it had,
+    // so that it does not jump at every change of track; a track without lyrics centres the player.
+    LaunchedEffect(track.id) { vm.loadLyrics() }
+    val lastLayout = remember { booleanArrayOf(initialLyrics) }
+    val lyricsFor = state.lyricsTrackId == track.id
+    val lyrics = when {
+        lyricsFor && state.lyricsStatus == LyricsStatus.Ready && state.lyrics != null -> true
+        !lyricsFor || state.lyricsStatus == LyricsStatus.Loading ||
+            state.lyricsStatus == LyricsStatus.Idle -> lastLayout[0]
+        else -> false
+    }
+    SideEffect { lastLayout[0] = lyrics }
     var source by remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onClose,
@@ -370,9 +394,14 @@ fun NowPlayingScreen(
             }
                 .draggable(drag, Orientation.Vertical, onDragStarted = {
                     sheet.dragStarted()
-                }, onDragStopped = { velocity -> if (!sheet.released(velocity)) onClose() }),
+                }, onDragStopped = { velocity ->
+                    // A player that was pushed up again while it closed is open again.
+                    if (sheet.released(velocity)) onOpen() else onClose()
+                }),
             color = MaterialTheme.colorScheme.background
         ) {
+            // With lyrics on, the cover stays in view as a blurred, dimmed background.
+            if (lyrics) PlayerBackdrop(track)
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
                 val large = LocalDensity.current.fontScale > 1.3f
                 val width = maxWidth.wholeDp()
@@ -388,11 +417,11 @@ fun NowPlayingScreen(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onClose) {
+                        IconButton(onClick = onClose, Modifier.size(CarTouch)) {
                             Icon(
                                 OpenTuneIcons.KeyboardArrowDown,
                                 stringResource(R.string.player_close),
-                                Modifier.size(22.dp)
+                                Modifier.size(32.dp)
                             )
                         }
                         Column(
@@ -420,11 +449,11 @@ fun NowPlayingScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = { onMenu(track) }) {
+                        IconButton(onClick = { onMenu(track) }, Modifier.size(CarTouch)) {
                             Icon(
                                 OpenTuneIcons.MoreHoriz,
                                 stringResource(R.string.player_track_options),
-                                Modifier.size(22.dp)
+                                Modifier.size(32.dp)
                             )
                         }
                     }
@@ -432,7 +461,12 @@ fun NowPlayingScreen(
                         Row(
                             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(28.dp)
+                            // Without lyrics the cover and the controls stand together in the
+                            // middle of the screen.
+                            horizontalArrangement = Arrangement.spacedBy(
+                                28.dp,
+                                Alignment.CenterHorizontally
+                            )
                         ) {
                             if (lyrics) {
                                 SwipeableLyrics(
@@ -440,9 +474,7 @@ fun NowPlayingScreen(
                                     vm,
                                     track.id,
                                     changeTrack,
-                                    Modifier.width(
-                                        landscapeArtworkSize * 1.3f
-                                    ).height(landscapeArtworkSize)
+                                    Modifier.weight(1.15f).fillMaxHeight().padding(vertical = 8.dp)
                                 )
                             } else {
                                 PlayerArtwork(
@@ -456,7 +488,13 @@ fun NowPlayingScreen(
                                 )
                             }
                             BoxWithConstraints(
-                                Modifier.weight(1f).fillMaxHeight(),
+                                (
+                                    if (lyrics) {
+                                        Modifier.weight(1f)
+                                    } else {
+                                        Modifier.weight(1f, fill = false).widthIn(max = 620.dp)
+                                    }
+                                    ).fillMaxHeight(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 val tight = maxHeight < LandscapeRoomyHeight
@@ -473,16 +511,41 @@ fun NowPlayingScreen(
                                     )
                                 ) {
                                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                                        PlayerHeading(track, true, onAlbum, onArtist, tight)
+                                        if (lyrics) {
+                                            // The cover stays beside the title while the lyrics
+                                            // take its place.
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                TrackArtwork(
+                                                    track,
+                                                    stringResource(
+                                                        R.string.player_artwork,
+                                                        track.album
+                                                    ),
+                                                    Modifier.size(if (tight) 72.dp else 96.dp)
+                                                        .clip(RoundedCornerShape(6.dp)),
+                                                    large = true
+                                                )
+                                                Column(
+                                                    Modifier.weight(1f).padding(start = 16.dp)
+                                                ) {
+                                                    PlayerHeading(
+                                                        track,
+                                                        true,
+                                                        onAlbum,
+                                                        onArtist,
+                                                        tight
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            PlayerHeading(track, true, onAlbum, onArtist, tight)
+                                        }
                                         GalleryControls(
                                             state,
                                             vm,
                                             onQueue,
                                             onDownload,
                                             { source = true },
-                                            { lyrics = !lyrics },
-                                            lyrics,
-                                            { timer = true },
                                             true,
                                             tight
                                         )
@@ -518,9 +581,7 @@ fun NowPlayingScreen(
                                     changeTrack
                                 )
                             }
-                            GalleryControls(state, vm, onQueue, onDownload, { source = true }, {
-                                lyrics = !lyrics
-                            }, lyrics, { timer = true }, true)
+                            GalleryControls(state, vm, onQueue, onDownload, { source = true }, true)
                         }
                     } else {
                         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -554,9 +615,7 @@ fun NowPlayingScreen(
                                     )
                                 }
                             }
-                            GalleryControls(state, vm, onQueue, onDownload, { source = true }, {
-                                lyrics = !lyrics
-                            }, lyrics, { timer = true }, dense)
+                            GalleryControls(state, vm, onQueue, onDownload, { source = true }, dense)
                         }
                     }
                 }
@@ -568,7 +627,6 @@ fun NowPlayingScreen(
     if (source) {
         SourceDetailsSheet(state.playback.quality, state.playingTrack, vm) { source = false }
     }
-    if (timer) SleepTimerSheet(state, vm) { timer = false }
 }
 
 @UnstableApi
@@ -689,9 +747,6 @@ private fun GalleryControls(
     onQueue: () -> Unit,
     onDownload: (Track) -> Unit,
     onSource: () -> Unit,
-    onLyrics: () -> Unit,
-    lyricsActive: Boolean,
-    onTimer: () -> Unit,
     compact: Boolean,
     tight: Boolean = false
 ) {
@@ -699,13 +754,7 @@ private fun GalleryControls(
     val track = state.playingTrack ?: return
     val largeText = LocalDensity.current.fontScale > 1.3f
     val sourceDetails = stringResource(R.string.player_source_details)
-    val lyricsDescription = stringResource(
-        if (lyricsActive) R.string.player_hide_lyrics else R.string.player_show_lyrics
-    )
-    val timerOn = state.sleepEndsAt > 0 || state.sleepAtTrackEnd
-    val timerDescription =
-        stringResource(if (timerOn) R.string.player_timer_on else R.string.player_timer_set)
-    val saved = state.favorites.any { it.id == track.id }
+    val saved = remember(state.favorites, track.id) { state.favorites.any { it.id == track.id } }
     // A format that stays unknown is written down, so that a player that shows "SOURCE" for longer
     // than a song needs to start names its song.
     val context = LocalContext.current
@@ -731,7 +780,7 @@ private fun GalleryControls(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            Modifier.weight(1f).heightIn(min = 44.dp).clickable(onClick = onSource).semantics {
+            Modifier.weight(1f).heightIn(min = CarTouch).clickable(onClick = onSource).semantics {
                 contentDescription = sourceDetails
             },
             verticalAlignment = Alignment.CenterVertically
@@ -747,7 +796,7 @@ private fun GalleryControls(
                             format.codec.ifBlank { stringResource(R.string.source_not_reported) }
                         },
                         fontFamily = AppFonts.body,
-                        fontSize = 10.sp,
+                        fontSize = 13.sp,
                         letterSpacing = 1.5.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -756,7 +805,7 @@ private fun GalleryControls(
                             resolution,
                             Modifier.padding(top = 4.dp),
                             fontFamily = AppFonts.mono,
-                            fontSize = 10.sp,
+                            fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -769,14 +818,14 @@ private fun GalleryControls(
                         format.codec.ifBlank { stringResource(R.string.source_not_reported) }
                     },
                     fontFamily = AppFonts.body,
-                    fontSize = 10.sp,
+                    fontSize = 13.sp,
                     letterSpacing = 1.5.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
                     if (resolution.isEmpty()) "" else "  /  $resolution",
                     fontFamily = AppFonts.mono,
-                    fontSize = 10.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -784,15 +833,15 @@ private fun GalleryControls(
             Icon(
                 OpenTuneIcons.KeyboardArrowDown,
                 null,
-                Modifier.size(12.dp),
+                Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        IconButton(onClick = { vm.favorite(track) }) {
+        IconButton(onClick = { vm.favorite(track) }, Modifier.size(CarTouch)) {
             Icon(
                 if (saved) OpenTuneIcons.Favorite else OpenTuneIcons.FavoriteBorder,
                 stringResource(if (saved) R.string.track_unsave else R.string.track_save),
-                Modifier.size(22.dp),
+                Modifier.size(32.dp),
                 tint = if (saved) {
                     MaterialTheme.colorScheme.primary
                 } else {
@@ -820,11 +869,15 @@ private fun GalleryControls(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconToggleButton(player.shuffle, onCheckedChange = { vm.toggleShuffle() }) {
+        IconToggleButton(
+            player.shuffle,
+            onCheckedChange = { vm.toggleShuffle() },
+            Modifier.size(CarTouch)
+        ) {
             Icon(
                 OpenTuneIcons.Shuffle,
                 stringResource(R.string.player_shuffle),
-                Modifier.size(20.dp),
+                Modifier.size(30.dp),
                 tint = if (player.shuffle) {
                     MaterialTheme.colorScheme.primary
                 } else {
@@ -832,20 +885,26 @@ private fun GalleryControls(
                 }
             )
         }
-        IconButton(onClick = vm::previous) {
+        IconButton(onClick = vm::previous, Modifier.size(CarTransport)) {
             Icon(
                 OpenTuneIcons.SkipPrevious,
                 stringResource(R.string.player_previous),
-                Modifier.size(29.dp)
+                Modifier.size(48.dp)
             )
         }
-        PlayControl(player.playing, player.buffering, if (compact) 60.dp else 74.dp, vm::togglePlay)
-        IconButton(onClick = vm::next, enabled = player.nextIndex >= 0) {
-            Icon(OpenTuneIcons.SkipNext, stringResource(R.string.player_next), Modifier.size(29.dp))
+        PlayControl(player.playing, player.buffering, if (compact) 88.dp else 104.dp, vm::togglePlay)
+        IconButton(
+            onClick = vm::next,
+            Modifier.size(CarTransport),
+            enabled = player.nextIndex >= 0
+        ) {
+            Icon(OpenTuneIcons.SkipNext, stringResource(R.string.player_next), Modifier.size(48.dp))
         }
-        IconToggleButton(player.repeat != Player.REPEAT_MODE_OFF, onCheckedChange = {
-            vm.toggleRepeat()
-        }) {
+        IconToggleButton(
+            player.repeat != Player.REPEAT_MODE_OFF,
+            onCheckedChange = { vm.toggleRepeat() },
+            Modifier.size(CarTouch)
+        ) {
             Icon(
                 if (player.repeat == Player.REPEAT_MODE_ONE) {
                     OpenTuneIcons.RepeatOne
@@ -859,7 +918,7 @@ private fun GalleryControls(
                         else -> R.string.player_repeat_off
                     }
                 ),
-                Modifier.size(20.dp),
+                Modifier.size(30.dp),
                 tint = if (player.repeat != Player.REPEAT_MODE_OFF) {
                     MaterialTheme.colorScheme.primary
                 } else {
@@ -871,37 +930,14 @@ private fun GalleryControls(
     // The next track sits above the actions, so that the actions stay the lowest element of the
     // screen.
     if (!compact) player.queue.getOrNull(player.nextIndex)?.let { NextInQueue(it) }
-    val remaining by rememberSleepMinutes(state.sleepEndsAt)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val accent = MaterialTheme.colorScheme.primary
-    // Four equal columns with one-line captions, so a longer translation shortens a caption and
-    // never moves a button.
+    // Equal columns with one-line captions, so a longer translation shortens a caption and never
+    // moves a button. The car build has no lyrics switch, because lyrics show whenever a track has
+    // them, and no sleep timer.
     Row(
         Modifier.fillMaxWidth().padding(bottom = if (tight) 0.dp else 6.dp),
         verticalAlignment = Alignment.Top
     ) {
-        PlayerAction(
-            OpenTuneIcons.Lyrics,
-            stringResource(R.string.player_lyrics),
-            lyricsDescription,
-            if (lyricsActive) accent else muted,
-            Modifier.weight(1f),
-            onClick = onLyrics
-        )
-        PlayerAction(
-            OpenTuneIcons.Timer,
-            if (!timerOn) {
-                stringResource(R.string.player_timer_label)
-            } else if (state.sleepAtTrackEnd) {
-                stringResource(R.string.player_timer_end)
-            } else {
-                stringResource(R.string.player_timer_minutes, remaining ?: 0)
-            },
-            timerDescription,
-            if (timerOn) accent else muted,
-            Modifier.weight(1f),
-            onClick = onTimer
-        )
         DownloadAction(state, Modifier.weight(1f), onDownload)
         PlayerAction(
             OpenTuneIcons.PlaylistPlay,
@@ -1090,13 +1126,13 @@ internal fun PlaybackSlider(onSeek: (Long) -> Unit, trackId: String, duration: L
             seeking?.let { onSeek(it.toLong()) }
             seeking = null
         },
-        modifier = Modifier.fillMaxWidth().height(38.dp),
+        modifier = Modifier.fillMaxWidth().height(56.dp),
         // The slider gives the thumb a box that is taller than the dot, and a dot with no alignment
         // sits at the top of it, above the line.
         thumb = {
             Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
                 Box(
-                    Modifier.size(8.dp).clip(
+                    Modifier.size(22.dp).clip(
                         CircleShape
                     ).background(MaterialTheme.colorScheme.primary).testTag("seek-thumb")
                 )
@@ -1105,7 +1141,7 @@ internal fun PlaybackSlider(onSeek: (Long) -> Unit, trackId: String, duration: L
         track = {
             SliderDefaults.Track(
                 it,
-                Modifier.height(2.dp).testTag("seek-track"),
+                Modifier.height(6.dp).testTag("seek-track"),
                 colors = sliderColors,
                 thumbTrackGapSize = 0.dp,
                 drawStopIndicator = null
@@ -1117,13 +1153,13 @@ internal fun PlaybackSlider(onSeek: (Long) -> Unit, trackId: String, duration: L
         Text(
             formatDuration(seeking?.toLong() ?: position),
             fontFamily = AppFonts.mono,
-            fontSize = 10.sp,
+            fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             formatDuration(duration),
             fontFamily = AppFonts.mono,
-            fontSize = 10.sp,
+            fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
@@ -1144,7 +1180,7 @@ private fun PlayerAction(
     val shown = if (enabled) tint else tint.copy(alpha = .45f)
     Column(
         modifier.heightIn(
-            min = 52.dp
+            min = 76.dp
         ).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .then(
                 if (description != null) {
@@ -1157,16 +1193,16 @@ private fun PlayerAction(
         verticalArrangement = Arrangement.Center
     ) {
         if (busy) {
-            Spinner(Modifier.size(20.dp), strokeWidth = 1.5.dp, color = shown)
+            Spinner(Modifier.size(30.dp), strokeWidth = 2.dp, color = shown)
         } else {
-            Icon(icon, null, Modifier.size(22.dp), tint = shown)
+            Icon(icon, null, Modifier.size(32.dp), tint = shown)
         }
         Text(
             label,
-            Modifier.padding(top = 3.dp),
+            Modifier.padding(top = 4.dp),
             fontFamily = AppFonts.body,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             color = shown
@@ -1219,6 +1255,34 @@ private fun DownloadAction(state: AppState, modifier: Modifier, onDownload: (Tra
 /** How long a song needs to start before the player knows its format. */
 private const val FORMAT_EXPECTED_MS = 3_000L
 
-private val LandscapeRoomyHeight = 410.dp
+// The controls of the car build are larger, so a landscape screen counts as tight sooner.
+private val LandscapeRoomyHeight = 480.dp
 
-private val LandscapeTightHeight = 320.dp
+private val LandscapeTightHeight = 400.dp
+
+/** The smallest touch target of the player: a car screen is tapped at arm's length, often moving. */
+internal val CarTouch = 64.dp
+
+/** The size of the previous and next buttons. */
+private val CarTransport = 80.dp
+
+/**
+ * The cover of the playing track over the whole player, blurred and dimmed so that the lyrics stay
+ * readable. Android before 12 draws no blur, so the dimming alone carries the contrast there.
+ */
+@Composable
+private fun PlayerBackdrop(track: Track) {
+    Box(Modifier.fillMaxSize()) {
+        TrackArtwork(
+            track,
+            null,
+            Modifier.fillMaxSize().blur(48.dp).graphicsLayer { alpha = .55f },
+            large = true
+        )
+        Box(
+            Modifier.matchParentSize().background(
+                MaterialTheme.colorScheme.background.copy(alpha = .55f)
+            )
+        )
+    }
+}

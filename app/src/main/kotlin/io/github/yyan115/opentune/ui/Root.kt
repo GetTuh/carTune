@@ -67,7 +67,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.util.UnstableApi
 import io.github.yyan115.opentune.OutputStop
 import io.github.yyan115.opentune.R
@@ -123,7 +126,7 @@ fun OpenTuneRoot(
     val sheet = remember { PlayerSheet(nowPlaying, sheetScope) }
     val windowHeight = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
     SideEffect { sheet.height = windowHeight.toFloat() }
-    LaunchedEffect(nowPlaying) { sheet.follow(nowPlaying) }
+    FollowPlayerState(sheet, nowPlaying)
     val playerShown by remember { derivedStateOf { sheet.progress > 0.001f } }
     var queue by rememberSaveable { mutableStateOf(false) }
     var trackMenu by remember { mutableStateOf<Track?>(null) }
@@ -228,7 +231,9 @@ fun OpenTuneRoot(
     // the full player, a music video, and every sheet and question. A question that stayed would
     // stand over another playlist than the one that it was about.
     val windows: Windows = androidx.lifecycle.viewmodel.compose.viewModel()
-    val uncover = {
+    val closeOwn = {
+        // A link whose page has just opened asks for this too, so it is done with it.
+        val _ = vm.linkPage.takeArrival()
         windows.closeAll()
         closeSettings()
         nowPlaying = false
@@ -246,19 +251,21 @@ fun OpenTuneRoot(
         confirmStop = false
         navigationMenu = false
         statsInfo = false
+    }
+    // The credits and the video are what the model shows over the pages. A link that waits is
+    // older than the tap that asks for this.
+    val uncover = {
+        closeOwn()
         vm.dismissCredits()
         vm.closeVideo()
+        vm.linkPage.drop()
     }
     val openRelease: (Release) -> Unit = { release ->
         uncover()
         vm.open(release)
     }
-    LaunchedEffect(state.message) {
-        state.message?.let {
-            snackbar.showSnackbar(it)
-            vm.messageShown()
-        }
-    }
+    val covered = state.video != null || nowPlaying
+    Messages(state, covered, windows, snackbar, vm::messageShown)
     // A tap on the notification of a download opens the queue from wherever the app was. Back leads
     // to the list of what is on the device.
     LaunchedEffect(showDownloadQueue) {
@@ -290,18 +297,10 @@ fun OpenTuneRoot(
     // they would stay on top of a video or of the full player. They belong to the focus of the
     // field, which ends when something opens over it.
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    val covered = state.video != null || nowPlaying
     LaunchedEffect(covered) { if (covered) focus.clearFocus() }
-    // A link of TIDAL opens over whatever the app showed. On a first launch it waits for the first
-    // screens, so that it opens after a sign-in there.
+    // A link waits for the first screens of a first launch, so that it opens after a sign-in there.
     val firstScreens = welcome || state.settings.setupPending
-    LaunchedEffect(link, firstScreens) {
-        if (link != null && !firstScreens) {
-            uncover()
-            vm.openLink(link)
-            onLinkTaken()
-        }
-    }
+    LinkWay(vm, windows, link.takeUnless { firstScreens }, onLinkTaken, state, closeOwn)
     BackHandler(
         enabled = openPage != null || settings || downloadQueue
     ) {
@@ -568,7 +567,7 @@ fun OpenTuneRoot(
                                             vm.stopPlayback()
                                             nowPlaying = false
                                         },
-                                        onPrevious = vm::previous,
+                                        onPrevious = vm::previousTrack,
                                         sheet = sheet,
                                         onSheetReleased = { nowPlaying = it },
                                         onEnd = {
@@ -737,7 +736,8 @@ fun OpenTuneRoot(
             state, vm, sheet, onClose = {
                 nowPlaying = false
             }, onQueue = { queue = true }, onMenu = openTrackMenu,
-            onDrawn = if (showPlayer) onPlayerShown else null, onDownload = { track ->
+            onDrawn = if (showPlayer) onPlayerShown else null,
+            onOpen = { nowPlaying = true }, onDownload = { track ->
                 askPermissions()
                 vm.download(track)
             }, onAlbum = { track ->
@@ -1110,7 +1110,7 @@ fun OpenTuneRoot(
         val track = state.current(listed)
         SourceDetailsSheet(track.quality.orEmpty(), track, vm) { detailsTrack = null }
     }
-    state.video?.let { video -> VideoPlayerOverlay(video, state.settings.offline, vm::closeVideo) }
+    MusicVideo(state.video, state.settings.offline, vm::closeVideo)
     state.credits?.let { credits ->
         CreditsSheet(credits, onClose = vm::dismissCredits, onPerson = { person ->
             vm.dismissCredits()
@@ -1149,9 +1149,14 @@ fun OpenTuneRoot(
                 title = { Text(stringResource(R.string.playlist_edit)) },
                 text = {
                     Column {
-                        OutlinedTextField(playlistTitle, {
-                            playlistTitle = it
-                        }, label = { Text(stringResource(R.string.field_name)) }, singleLine = true)
+                        OutlinedTextField(
+                            playlistTitle,
+                            typing {
+                                playlistTitle = it
+                            },
+                            label = { Text(stringResource(R.string.field_name)) },
+                            singleLine = true
+                        )
                         TextButton(onClick = {
                             editPlaylist = false
                             deletePlaylist = true
@@ -1243,4 +1248,58 @@ fun OpenTuneRoot(
             }
         )
     }
+}
+
+/**
+ * Shows the message of the app in [snackbar]. A video or the full player over it, for which
+ * [covered] stands, and every sheet, menu and question of the [windows] hide it, as a question of
+ * Android does, which pauses the app. A message that answers a tap outside the app waits until the
+ * listener can see it. The focus of the window says less: Android 12 can leave the app without it
+ * after a video came back from its small window, until the next touch.
+ */
+@Composable
+private fun Messages(
+    state: AppState,
+    covered: Boolean,
+    windows: Windows,
+    snackbar: SnackbarHostState,
+    onShown: () -> Unit
+) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val inFront = lifecycle == Lifecycle.State.RESUMED
+    val unseen = state.messageWaits && (covered || windows.covering() || !inFront)
+    LaunchedEffect(state.message, unseen) {
+        state.message?.takeUnless { unseen }?.let {
+            snackbar.showSnackbar(it)
+            onShown()
+        }
+    }
+}
+
+/**
+ * A link of TIDAL opens over whatever the app showed. What lies over the pages stays until the link
+ * has something to open, so one that leads nowhere takes no video and no half typed name away.
+ * While one of the [windows] is in use, the link waits. The model opens its page, and [close] then
+ * takes away what the root draws over it.
+ */
+@UnstableApi
+@Composable
+private fun LinkWay(
+    vm: MainViewModel,
+    windows: Windows,
+    link: io.github.yyan115.opentune.core.TidalLink?,
+    onTaken: () -> Unit,
+    state: AppState,
+    close: () -> Unit
+) {
+    LaunchedEffect(link) {
+        if (link != null) {
+            vm.openLink(link, windows)
+            onTaken()
+        }
+    }
+    val waiting = state.waitingLink
+    val busy = waiting != null && windows.inUse(waiting.mark)
+    LaunchedEffect(busy, waiting) { if (!busy) vm.linkPage.openWaiting() }
+    LaunchedEffect(state.linkArrived) { if (vm.linkPage.takeArrival()) close() }
 }
